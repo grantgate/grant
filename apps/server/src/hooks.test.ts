@@ -758,6 +758,244 @@ describe('a press while the store does not answer', () => {
     })
 })
 
+describe('a request while the connection cannot be read', () => {
+    const PRESS = 'ตอนนี้ Grant ตรวจสอบไม่ได้ กดปุ่มอีกครั้งในอีกสักครู่'
+    const UNREAD = 'could not read the connection of a hook'
+
+    /** How the read of the connection goes now. */
+    let down: 'no' | 'hangs' | 'fails'
+    let reached: Promise<void>
+    let releases: ReturnType<typeof vi.fn<Store['getReleaseSummary']>>
+    let members: ReturnType<typeof vi.fn<Store['memberByVerifiedEmail']>>
+
+    beforeEach(async () => {
+        await publishConfig(fixture(), revisionId, [ship], {
+            project: { slug: 'web', name: 'Web', defaultChannel: 'team' },
+            channels: [
+                {
+                    id: 'team',
+                    kind: 'google_chat',
+                    connection: connectionId,
+                    target: 'spaces/AAAA',
+                    locale: 'th'
+                }
+            ]
+        })
+
+        let asked = () => {}
+        reached = new Promise<void>((resolve) => {
+            asked = resolve
+        })
+        down = 'no'
+        releases = vi.fn(store.getReleaseSummary)
+        members = vi.fn(store.memberByVerifiedEmail)
+        const getInboundConnection: Store['getInboundConnection'] = (id) => {
+            if (down === 'no') return store.getInboundConnection(id)
+            if (down === 'fails') return Promise.reject(new Error('The database is away.'))
+            asked()
+
+            return new Promise(() => {})
+        }
+        app = build({
+            store: {
+                ...store,
+                getInboundConnection,
+                getReleaseSummary: releases,
+                memberByVerifiedEmail: members
+            }
+        })
+    })
+    afterEach(() => {
+        vi.useRealTimers()
+        vi.restoreAllMocks()
+    })
+
+    /** What is answered once the read of the connection has had its time. */
+    async function sentWhileHung(sent?: Sent) {
+        down = 'hangs'
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+
+        const answered = send(sent)
+        await reached
+        await vi.advanceTimersByTimeAsync(3000)
+
+        return answered
+    }
+
+    it.each(['hangs', 'fails'] as const)(
+        'tells who pressed that it could not be checked, where the read %s after an earlier one',
+        async (how) => {
+            expect(linkIn(await addonMessage(await send()))).toBeDefined()
+            const sign = vi.spyOn(tokens, 'sign')
+            releases.mockClear()
+
+            down = how
+            const response = how === 'hangs' ? await sentWhileHung() : await send()
+            const message = await addonMessage(response)
+
+            expect(message.text).toBe(PRESS)
+            expect(message.privateMessageViewer).toEqual({ name: 'users/1001' })
+            expect(linkIn(message)).toBeUndefined()
+            expect(sign).not.toHaveBeenCalled()
+            expect(releases).not.toHaveBeenCalled()
+            expect(lines).toContainEqual({
+                level: 'warn',
+                message: UNREAD,
+                fields: expect.objectContaining({
+                    connectionId,
+                    reason: how === 'hangs' ? 'late' : 'failed',
+                    kept: true
+                })
+            })
+        }
+    )
+
+    it.each(['hangs', 'fails'] as const)('answers a message the same way, where the read %s', async (how) => {
+        await send()
+        const body = chat.addonEvent('message', { user: USER })
+
+        down = how
+        const response = how === 'hangs' ? await sentWhileHung({ body }) : await send({ body })
+
+        expect((await addonMessage(response)).text).toBe(
+            'ตอนนี้ Grant ตรวจสอบไม่ได้ ถามอีกครั้งในอีกสักครู่ หรือเปิด Grant'
+        )
+        expect(members).not.toHaveBeenCalled()
+    })
+
+    it.each(['hangs', 'fails'] as const)(
+        'asks for it again where nothing was read and the read %s',
+        async (how) => {
+            down = how
+            const response = how === 'hangs' ? await sentWhileHung() : await send()
+
+            expect(response.status).toBe(503)
+            expect(response.headers.get('retry-after')).toBe('5')
+            expect(await response.json()).toMatchObject({ code: 'hook.unavailable' })
+        }
+    )
+
+    it('refuses a request that fails the check, with what was kept', async () => {
+        await send()
+        down = 'fails'
+
+        const response = await send({ token: await chat.idToken({ email: 'x@acme.test' }) })
+
+        expect(response.status).toBe(401)
+        expect(await response.json()).toMatchObject({ code: 'hook.unverified' })
+    })
+
+    it('says nothing of the store for a sender that is gone, and does nothing more for it', async () => {
+        await send()
+        const gone = new AbortController()
+        gone.abort()
+
+        for (let n = 0; n < 65; n++) expect((await send({ signal: gone.signal })).status).toBe(503)
+        expect(lines.filter(({ message }) => message === UNREAD)).toHaveLength(0)
+
+        // The lines of a minute are all still there for a store that does fail.
+        down = 'fails'
+        await send()
+        expect(lines.filter(({ message }) => message === UNREAD)).toHaveLength(1)
+    })
+
+    it('starts the time of a request once its connection is read, which has its own', async () => {
+        const timeout = vi.spyOn(AbortSignal, 'timeout')
+        let started: unknown[] = []
+        const getInboundConnection: Store['getInboundConnection'] = (id) => {
+            started = timeout.mock.calls.flat()
+
+            return store.getInboundConnection(id)
+        }
+        app = build({ store: { ...store, getInboundConnection } })
+
+        await send()
+
+        expect(started).not.toContain(10_000)
+        expect(timeout).toHaveBeenCalledWith(10_000)
+    })
+
+    it('does not answer for a connection that was read as disabled before the store went', async () => {
+        await send()
+        sql("UPDATE connection SET status = 'disabled' WHERE id = ?").run(connectionId)
+        expect((await send()).status).toBe(404)
+
+        expect((await sentWhileHung()).status).toBe(503)
+    })
+
+    it('writes so many lines of it a minute, whatever ids are sent', async () => {
+        down = 'fails'
+
+        for (let n = 0; n < 70; n++) expect((await send({ hook: ids.next(), token: null })).status).toBe(503)
+
+        expect(lines.filter(({ message }) => message === UNREAD)).toHaveLength(60)
+    })
+})
+
+describe('a whole database that stops answering', () => {
+    afterEach(() => {
+        vi.useRealTimers()
+    })
+
+    it('is said in the language the channel was last seen in, to a press and to a message', async () => {
+        await publishConfig(fixture(), revisionId, [ship], {
+            project: { slug: 'web', name: 'Web', defaultChannel: 'team' },
+            channels: [
+                {
+                    id: 'team',
+                    kind: 'google_chat',
+                    connection: connectionId,
+                    target: 'spaces/AAAA',
+                    locale: 'th'
+                }
+            ]
+        })
+        let down = false
+        let asked = () => {}
+        const hanging = Object.fromEntries(
+            Object.entries(store).map(([name, read]) => [
+                name,
+                typeof read === 'function'
+                    ? (...args: unknown[]) => {
+                          if (!down) return (read as (...args: unknown[]) => unknown).apply(store, args)
+                          asked()
+
+                          return new Promise(() => {})
+                      }
+                    : read
+            ])
+        ) as unknown as Store
+        app = build({ store: hanging })
+        // One press while all is well, which takes the language from the card's own channel.
+        expect(linkIn(await addonMessage(await send()))).toBeDefined()
+        clock.advance(61_000)
+        down = true
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+
+        const nextRead = () =>
+            new Promise<void>((resolve) => {
+                asked = resolve
+            })
+        /** The answer once the connection and then the language have each had their time. */
+        async function answered(sent?: Sent) {
+            const connectionRead = nextRead()
+            const response = send(sent)
+            await connectionRead
+            const languageRead = nextRead()
+            await vi.advanceTimersByTimeAsync(3000)
+            await languageRead
+            await vi.advanceTimersByTimeAsync(1000)
+
+            return (await addonMessage(await response)).text
+        }
+
+        expect(await answered()).toBe(strings('th').chat.press.failed)
+        expect(await answered({ body: chat.addonEvent('message', { user: USER }) })).toBe(
+            strings('th').chat.message.couldNotCheck
+        )
+    })
+})
+
 describe('a message to the app', () => {
     const AUDIENCE = 'client.apps.googleusercontent.com'
     let hook: string
@@ -802,6 +1040,24 @@ describe('a message to the app', () => {
             }),
             body
         })
+
+    it('reads nothing of a member through a connection that was only kept', async () => {
+        let gone = false
+        const getInboundConnection: Store['getInboundConnection'] = (id) =>
+            gone ? Promise.reject(new Error('The database is away.')) : store.getInboundConnection(id)
+        const members = vi.fn(store.memberByVerifiedEmail)
+        app = build({ store: { ...store, getInboundConnection, memberByVerifiedEmail: members } })
+        const body = chat.addonEvent('message', { user: USER, userIdToken: await userToken() })
+        await say(body)
+        expect(members).toHaveBeenCalled()
+        members.mockClear()
+        gone = true
+
+        expect((await addonMessage(await say(body))).text).toBe(
+            'Grant could not check this just now. Ask again in a moment, or open Grant.'
+        )
+        expect(members).not.toHaveBeenCalled()
+    })
 
     it.each(['message', 'added', 'command'] as const)('answers a member privately, on %s', async (kind) => {
         const response = await say(chat.addonEvent(kind, { user: USER, userIdToken: await userToken() }))
