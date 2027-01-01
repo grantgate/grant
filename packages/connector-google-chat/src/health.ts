@@ -8,7 +8,8 @@ import {
     type ConnectorContext,
     checkFailure,
     type HealthCheck,
-    said
+    said,
+    type Words
 } from '@grantgate/connector-sdk'
 import { CHAT_API, type ChatClient, jsonObject, SPACE } from './client.ts'
 import type { GoogleChatConfig } from './config.ts'
@@ -33,6 +34,22 @@ export interface Target extends ChannelTarget {
 
 /** The id the notifier's health gives the check of a target. */
 const checkOf = ({ mode, address }: ChannelTarget) => `${mode === 'webhook' ? 'webhook' : 'space'}:${address}`
+
+/** A sentence said before what a failure says of itself: each named where it can be. */
+export function led(
+    lead: { message: string; words: Words },
+    why: Pick<HealthCheck, 'message' | 'words'>
+): Pick<HealthCheck, 'message' | 'words'> {
+    const own = !why.words ? undefined : 'id' in why.words ? { message: [why.words] } : why.words
+
+    return {
+        message: `${lead.message} ${why.message}`,
+        words: {
+            message: [lead.words, ...(own?.message ?? [{ english: why.message }])],
+            ...(own?.hint && { hint: own.hint })
+        }
+    }
+}
 
 /** One target for each space or webhook, however many channels send to it. */
 export function targetsOf(uses: ConnectionUses | undefined): Target[] {
@@ -100,12 +117,16 @@ function withUsers(check: HealthCheck, channels: readonly string[]): HealthCheck
  */
 export function audienceCheck({ registration, audiences }: GoogleChatConfig, hookUrl: string): HealthCheck {
     const id = 'audience'
+    const url = { url: hookUrl }
 
     if (registration === 'chat_app') {
         return {
             id,
             status: 'ok',
-            message: `Requests are taken for project number ${audiences.join(', ')}: set Authentication Audience to Project Number in the Chat API configuration.`
+            ...said('google_chat.check.project_audience', {
+                params: { audiences },
+                message: `Requests are taken for project number ${audiences.join(', ')}: set Authentication Audience to Project Number in the Chat API configuration.`
+            })
         }
     }
 
@@ -113,12 +134,18 @@ export function audienceCheck({ registration, audiences }: GoogleChatConfig, hoo
         ? {
               id,
               status: 'ok',
-              message: `Requests are taken for the audience ${hookUrl}: give exactly this as the HTTP endpoint URL in the Chat API configuration.`
+              ...said('google_chat.check.url_audience', {
+                  params: url,
+                  message: `Requests are taken for the audience ${hookUrl}: give exactly this as the HTTP endpoint URL in the Chat API configuration.`
+              })
           }
         : {
               id,
               status: 'warn',
-              message: `Buttons and replies may be refused: Google sends an add-on’s requests with its HTTP endpoint URL as the audience, and Audiences does not have this connection’s, ${hookUrl}. Clear Audiences, or add that URL exactly.`
+              ...said('google_chat.check.audience_without_url', {
+                  params: url,
+                  message: `Buttons and replies may be refused: Google sends an add-on’s requests with its HTTP endpoint URL as the audience, and Audiences does not have this connection’s, ${hookUrl}. Clear Audiences, or add that URL exactly.`
+              })
           }
 }
 
@@ -153,7 +180,9 @@ export async function spacesCheck(ctx: ConnectorContext, client: ChatClient): Pr
                 return {
                     id,
                     status: 'ok',
-                    message: 'The spaces the app is in were not listed: this test ran out of time.'
+                    ...said('google_chat.check.spaces_out_of_time', {
+                        message: 'The spaces the app is in were not listed: this test ran out of time.'
+                    })
                 }
             }
             const query = new URLSearchParams({
@@ -171,8 +200,10 @@ export async function spacesCheck(ctx: ConnectorContext, client: ChatClient): Pr
                 return {
                     id,
                     status: 'warn',
-                    message:
-                        'Google Chat answered without a list of spaces: check for a proxy between Grant and chat.googleapis.com that changes responses.'
+                    ...said('google_chat.check.spaces_unreadable', {
+                        message:
+                            'Google Chat answered without a list of spaces: check for a proxy between Grant and chat.googleapis.com that changes responses.'
+                    })
                 }
             }
             const spaces = Array.isArray(body.spaces) ? body.spaces : []
@@ -181,22 +212,41 @@ export async function spacesCheck(ctx: ConnectorContext, client: ChatClient): Pr
             if (!pageToken) break
         }
     } catch (error) {
-        return {
-            id,
-            status: 'warn',
-            message: `Grant could not list the spaces the app is in. ${checkFailure(error, id, ctx.log).message}`
-        }
+        const lead = said('google_chat.check.spaces_unlisted', {
+            message: 'Grant could not list the spaces the app is in.'
+        })
+
+        return { id, status: 'warn', ...led(lead, checkFailure(error, id, ctx.log)) }
     }
 
     if (names.length === 0 && !pageToken) {
         return {
             id,
             status: 'ok',
-            message:
-                'The app is in no space yet. In Google Chat, open each space that gets cards, choose Apps & integrations and add it.'
+            ...said('google_chat.check.in_no_space', {
+                message:
+                    'The app is in no space yet. In Google Chat, open each space that gets cards, choose Apps & integrations and add it.'
+            })
         }
     }
-    const count = `${pageToken ? 'more than ' : ''}${names.length} ${names.length === 1 ? 'space' : 'spaces'}`
 
-    return { id, status: 'ok', message: `The app is in ${count}: ${listed(names, SPACES_NAMED)}.` }
+    return { id, status: 'ok', ...spacesIn(names, Boolean(pageToken)) }
+}
+
+/** The spaces listed, and whether there are others that were not read. */
+function spacesIn(names: string[], others: boolean) {
+    const count = `${others ? 'more than ' : ''}${names.length} ${names.length === 1 ? 'space' : 'spaces'}`
+    const more = names.length - SPACES_NAMED
+    const what = `google_chat.check.${others ? 'in_over' : 'in'}${more > 0 ? '_more' : ''}`
+    const params = {
+        count: names.length,
+        names: names.slice(0, SPACES_NAMED),
+        ...(more > 0 && { more })
+    }
+
+    // The registry has each of these, with what is passed here.
+    return said(what as 'google_chat.check.in', {
+        params: params as never,
+        message: `The app is in ${count}: ${listed(names, SPACES_NAMED)}.`
+    })
 }

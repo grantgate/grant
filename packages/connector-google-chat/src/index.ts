@@ -14,7 +14,7 @@ import {
 import { ChatClient } from './client.ts'
 import { clientEmailOf, type GoogleChatConfig, parseConfig } from './config.ts'
 import { parseChatEvent } from './events.ts'
-import { audienceCheck, inTurn, MAX_TARGETS, spacesCheck, targetsOf, withChannels } from './health.ts'
+import { audienceCheck, inTurn, led, MAX_TARGETS, spacesCheck, targetsOf, withChannels } from './health.ts'
 import { googleChatNotifier } from './notifier.ts'
 import { verifyChatRequest } from './verify.ts'
 
@@ -144,13 +144,19 @@ export const googleChat: ConnectorModule = {
                 return {
                     id: 'settings',
                     status: 'ok',
-                    message: 'The settings buttons and replies need are complete.'
+                    ...said('google_chat.check.settings_complete', {
+                        message: 'The settings buttons and replies need are complete.'
+                    })
                 }
             } catch (error) {
+                const lead = said('google_chat.check.webhooks_only', {
+                    message: 'Only incoming webhooks will work, not buttons or replies:'
+                })
+
                 return {
                     id: 'settings',
                     status: 'warn',
-                    message: `Only incoming webhooks will work, not buttons or replies: ${checkFailure(error, 'settings', ctx.log).message}`
+                    ...led(lead, checkFailure(error, 'settings', ctx.log))
                 }
             }
         })()
@@ -170,8 +176,10 @@ export const googleChat: ConnectorModule = {
                       {
                           id: 'service_account',
                           status: 'warn',
-                          message:
-                              'Cards cannot be posted to spaces as the app without SERVICE_ACCOUNT_KEY: paste the JSON key of the service account the Chat app uses. Incoming webhooks still work.'
+                          ...said('google_chat.check.no_key', {
+                              message:
+                                  'Cards cannot be posted to spaces as the app without SERVICE_ACCOUNT_KEY: paste the JSON key of the service account the Chat app uses. Incoming webhooks still work.'
+                          })
                       }
                   ]
                 : []
@@ -182,17 +190,32 @@ export const googleChat: ConnectorModule = {
         const limits = [
             ...(targets.length > checked.length
                 ? [
-                      `${checked.length} of the ${targets.length} spaces and webhooks that channels send to were checked: a test checks at most ${MAX_TARGETS}, and later ones take the rest.`
+                      said('google_chat.check.targets_left', {
+                          params: { checked: checked.length, all: targets.length, max: MAX_TARGETS },
+                          message: `${checked.length} of the ${targets.length} spaces and webhooks that channels send to were checked: a test checks at most ${MAX_TARGETS}, and later ones take the rest.`
+                      })
                   ]
                 : []),
             ...(uses?.more
                 ? [
-                      `Channels after the first ${uses.channels.length} were not read, so where they send is not checked.`
+                      said('google_chat.check.channels_unread', {
+                          params: { read: uses.channels.length },
+                          message: `Channels after the first ${uses.channels.length} were not read, so where they send is not checked.`
+                      })
                   ]
                 : [])
         ]
         const unchecked: HealthCheck[] =
-            limits.length > 0 ? [{ id: 'channels', status: 'ok', message: limits.join(' ') }] : []
+            limits.length > 0
+                ? [
+                      {
+                          id: 'channels',
+                          status: 'ok',
+                          message: limits.map((each) => each.message).join(' '),
+                          words: { message: limits.map((each) => each.words) }
+                      }
+                  ]
+                : []
 
         return [
             settings,

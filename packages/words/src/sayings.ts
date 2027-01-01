@@ -1681,5 +1681,39 @@ export const SAYINGS = {
     'google_chat.audience_number': { fields: advised, params: {} },
     'google_chat.list_setting': { fields: advised, params: { name: 'string' } },
     'google_chat.used_by': { fields: hint, params: { channels: 'list' } },
-    'google_chat.used_by_more': { fields: hint, params: { channels: 'list', more: 'number' } }
+    'google_chat.used_by_more': { fields: hint, params: { channels: 'list', more: 'number' } },
+    // What a test of a Google Chat connection finds
+    'google_chat.check.project_audience': { fields: message, params: { audiences: 'list' } },
+    'google_chat.check.url_audience': { fields: message, params: { url: 'string' } },
+    'google_chat.check.audience_without_url': { fields: message, params: { url: 'string' } },
+    'google_chat.check.spaces_out_of_time': { fields: message, params: {} },
+    'google_chat.check.spaces_unreadable': { fields: message, params: {} },
+    'google_chat.check.spaces_unlisted': { fields: message, params: {} },
+    'google_chat.check.in_no_space': { fields: message, params: {} },
+    'google_chat.check.in': { fields: message, params: { count: 'number', names: 'list' } },
+    'google_chat.check.in_more': {
+        fields: message,
+        params: { count: 'number', names: 'list', more: 'number' }
+    },
+    'google_chat.check.in_over': { fields: message, params: { count: 'number', names: 'list' } },
+    'google_chat.check.in_over_more': {
+        fields: message,
+        params: { count: 'number', names: 'list', more: 'number' }
+    },
+    'google_chat.check.buttons_broken': { fields: message, params: {} },
+    'google_chat.check.signs_in': { fields: message, params: {} },
+    'google_chat.check.webhook_set': { fields: message, params: {} },
+    'google_chat.check.not_a_webhook': { fields: message, params: { secret: 'string' } },
+    'google_chat.check.not_a_space': { fields: message, params: { space: 'string' } },
+    'google_chat.check.membership_unknown': { fields: message, params: { space: 'string' } },
+    'google_chat.check.not_reached': { fields: message, params: { space: 'string' } },
+    'google_chat.check.is_in': { fields: message, params: { space: 'string' } },
+    'google_chat.check.settings_complete': { fields: message, params: {} },
+    'google_chat.check.webhooks_only': { fields: message, params: {} },
+    'google_chat.check.no_key': { fields: message, params: {} },
+    'google_chat.check.targets_left': {
+        fields: message,
+        params: { checked: 'number', all: 'number', max: 'number' }
+    },
+    'google_chat.check.channels_unread': { fields: message, params: { read: 'number' } }
 } as const satisfies Record<string, Saying>

@@ -13,7 +13,7 @@ import {
     untold
 } from '@grantgate/connector-sdk/testing'
 import { describe, expect, it } from 'vitest'
-import { MAX_TARGETS } from './health.ts'
+import { led, MAX_TARGETS } from './health.ts'
 import { googleChat } from './index.ts'
 
 const HOOK = 'https://grant.example.com/hooks/0193d1f2-0000-7000-8000-000000000001'
@@ -61,7 +61,24 @@ async function contextWith(
 const setUp = (options?: Parameters<typeof contextWith>[2]) =>
     contextWith((signer) => ({ signer }), 'json', options)
 
-const test = googleChat.test as NonNullable<typeof googleChat.test>
+/** The checks as the connector answers them, what names their sentences included. */
+const named = googleChat.test as NonNullable<typeof googleChat.test>
+/** The same in English alone, once each name is seen to tell nothing that the English does not. */
+const test: typeof named = async (ctx, uses) =>
+    (await named(ctx, uses)).map(({ words, ...check }) => {
+        const { message } = check
+
+        expect(untold({ message, hint: message, words }), message).toEqual([])
+
+        return check
+    })
+/** The ids of each check's message sentences. */
+const ids = async (...given: Parameters<typeof named>) =>
+    (await named(...given)).map(
+        ({ words }) =>
+            words &&
+            ('id' in words ? words.id : words.message?.map((each) => ('id' in each ? each.id : 'english')))
+    )
 
 /** Runs `around` in place of each request the context makes; `send` is the request itself. */
 function intercept(
@@ -225,26 +242,33 @@ describe('the channels that send through the connection', () => {
             {
                 id: 'space:spaces/ZZZZ',
                 status: 'fail',
-                message: expect.stringMatching(/Used by web\/ops\.$/),
-                words: {
-                    message: [{ id: 'google_chat.not_member', params: { what: 'spaces/ZZZZ' } }],
-                    // Said last, after what to do, as the English has it.
-                    hint: [
-                        { id: 'google_chat.not_member', params: { what: 'spaces/ZZZZ' } },
-                        { id: 'google_chat.used_by', params: { channels: ['web/ops'] } }
-                    ]
-                }
+                message: expect.stringMatching(/Used by web\/ops\.$/)
             }
         ])
 
-        for (const { words, message } of checks) {
-            if (words) expect(untold({ message, hint: message, words }), message).toEqual([])
-        }
+        const [joins, alone] = (
+            await named(await setUp(), uses(['web/ops', 'spaces/ZZZZ'], ['a/b', 'spaces/AAAA']))
+        )
+            .filter(({ id }) => id.startsWith('space:'))
+            .map(({ words }) => words)
+
+        // Said last, after what to do, as the English has it.
+        expect(joins).toEqual({
+            message: [{ id: 'google_chat.not_member', params: { what: 'spaces/ZZZZ' } }],
+            hint: [
+                { id: 'google_chat.not_member', params: { what: 'spaces/ZZZZ' } },
+                { id: 'google_chat.used_by', params: { channels: ['web/ops'] } }
+            ]
+        })
+        expect(alone).toEqual({
+            message: [{ id: 'google_chat.check.is_in', params: { space: 'spaces/AAAA' } }],
+            hint: [{ id: 'google_chat.used_by', params: { channels: ['a/b'] } }]
+        })
     })
 
     it('counts the channels a check leaves unnamed', async () => {
         const many = Array.from({ length: 12 }, (_, at) => [`web/c${at}`, 'spaces/ZZZZ'] as [string, string])
-        const [check] = await channelChecks(await test(await setUp(), uses(...many)))
+        const [check] = await channelChecks(await named(await setUp(), uses(...many)))
         const channels = many.slice(0, 10).map(([usedBy]) => usedBy)
 
         expect(check?.message).toMatch(/and 2 more\.$/)
@@ -255,6 +279,18 @@ describe('the channels that send through the connection', () => {
             ]
         })
         expect(untold({ message: check?.message, hint: check?.message, words: check?.words })).toEqual([])
+    })
+
+    it('names what each check says, so that a page can say it', async () => {
+        expect(await ids(await setUp())).toEqual([
+            ['google_chat.check.settings_complete'].join(),
+            'google_chat.check.url_audience',
+            'google_chat.check.signs_in',
+            'google_chat.check.in'
+        ])
+        expect(await ids(await contextWith(() => ({})))).toEqual([
+            ['google_chat.check.webhooks_only', 'google_chat.no_signer']
+        ])
     })
 
     it('checks that a channel’s webhook secret holds a webhook, without showing it', async () => {
@@ -370,6 +406,28 @@ describe('the channels that send through the connection', () => {
             id: 'spaces',
             status: 'ok',
             message: expect.stringMatching(message)
+        })
+    })
+})
+
+describe('a list of spaces that could not be read', () => {
+    it('keeps what to do about it, and takes no English phrase into a sentence', async () => {
+        const ctx = await setUp({ fails: ['spaces', { status: 429 }] })
+
+        const check = (await named(ctx)).find(({ id }) => id === 'spaces')
+
+        expect(check?.words).toEqual({
+            message: [{ id: 'google_chat.check.spaces_unlisted' }, { id: 'google_chat.limiting_list' }],
+            hint: [{ id: 'google_chat.limiting_list' }]
+        })
+    })
+
+    it('quotes a reason that names no sentence', () => {
+        const lead = { message: 'Could not list.', words: { id: 'google_chat.check.spaces_unlisted' } }
+
+        expect(led(lead, { message: 'Something else.' })).toEqual({
+            message: 'Could not list. Something else.',
+            words: { message: [lead.words, { english: 'Something else.' }] }
         })
     })
 })

@@ -4763,6 +4763,80 @@
         },
         "used_by_more": {
             "hint": "ใช้โดย {channels} และอีก {more} Channel"
+        },
+        "check": {
+            "project_audience": {
+                "message": "รับคำขอของหมายเลข project {audiences} ในการตั้งค่า Chat API ให้ตั้ง Authentication Audience เป็น Project Number"
+            },
+            "url_audience": {
+                "message": "รับคำขอของ audience {url} ใส่ค่านี้ตรงตัวเป็น HTTP endpoint URL ในการตั้งค่า Chat API"
+            },
+            "audience_without_url": {
+                "message": "ปุ่มและการตอบอาจถูกปฏิเสธ เพราะ Google ส่งคำขอของ add-on โดยใช้ HTTP endpoint URL เป็น audience และ Audiences ไม่มี URL ของ Connection นี้คือ {url} ล้าง Audiences หรือเพิ่ม URL นี้ให้ตรงตัว"
+            },
+            "spaces_out_of_time": {
+                "message": "ยังไม่ได้ดูรายการ space ที่ app อยู่ เพราะการทดสอบหมดเวลา"
+            },
+            "spaces_unreadable": {
+                "message": "Google Chat ตอบมาโดยไม่มีรายการ space ตรวจว่ามี proxy ระหว่าง Grant กับ chat.googleapis.com ที่แก้คำตอบหรือไม่"
+            },
+            "spaces_unlisted": {
+                "message": "Grant ดูรายการ space ที่ app อยู่ไม่ได้"
+            },
+            "in_no_space": {
+                "message": "app ยังไม่ได้อยู่ใน space ใดเลย ใน Google Chat ให้เปิดแต่ละ space ที่จะรับการ์ด เลือก Apps & integrations แล้วเพิ่ม app"
+            },
+            "in": {
+                "message": "app อยู่ใน {count} space: {names}"
+            },
+            "in_more": {
+                "message": "app อยู่ใน {count} space: {names} และอีก {more} space"
+            },
+            "in_over": {
+                "message": "app อยู่ในมากกว่า {count} space: {names}"
+            },
+            "in_over_more": {
+                "message": "app อยู่ในมากกว่า {count} space: {names} และอีก {more} space"
+            },
+            "buttons_broken": {
+                "message": "ปุ่มและการตอบจะใช้ไม่ได้:"
+            },
+            "signs_in": {
+                "message": "service account เข้าสู่ระบบได้"
+            },
+            "webhook_set": {
+                "message": "ตั้ง URL ของ webhook แล้ว"
+            },
+            "not_a_webhook": {
+                "message": "Secret {secret} ไม่ได้เก็บ URL ของ incoming webhook ของ Google Chat คัดลอกจาก Apps & integrations > Webhooks ของ space ซึ่งขึ้นต้นด้วย https://chat.googleapis.com/v1/spaces/"
+            },
+            "not_a_space": {
+                "message": "{space} ไม่ใช่ชื่อ space ของ Google Chat ใช้ชื่อแบบ spaces/AAAA"
+            },
+            "membership_unknown": {
+                "message": "ตรวจว่าเป็นสมาชิกของ {space} ไม่ได้จนกว่า service account จะเข้าสู่ระบบได้"
+            },
+            "not_reached": {
+                "message": "ยังไม่ได้ตรวจ {space} เพราะ Google Chat ตอบช้าเกินกว่าที่การทดสอบนี้จะไปถึง"
+            },
+            "is_in": {
+                "message": "app อยู่ใน {space}"
+            },
+            "settings_complete": {
+                "message": "การตั้งค่าที่ปุ่มและการตอบต้องใช้ครบแล้ว"
+            },
+            "webhooks_only": {
+                "message": "ใช้ได้แค่ incoming webhook ปุ่มและการตอบใช้ไม่ได้:"
+            },
+            "no_key": {
+                "message": "ถ้าไม่มี SERVICE_ACCOUNT_KEY จะโพสต์การ์ดลง space ในนาม app ไม่ได้ วาง key แบบ JSON ของ service account ที่ Chat app ใช้ ส่วน incoming webhook ยังใช้ได้"
+            },
+            "targets_left": {
+                "message": "ตรวจแล้ว {checked} จาก {all} รายการของ space และ webhook ที่ Channel ส่งไป การทดสอบหนึ่งครั้งตรวจได้ไม่เกิน {max} รายการ ครั้งต่อไปจะตรวจที่เหลือ"
+            },
+            "channels_unread": {
+                "message": "Channel ที่ต่อจาก {read} รายการแรกไม่ได้ถูกอ่าน จึงไม่ได้ตรวจปลายทางของ Channel เหล่านั้น"
+            }
         }
     }
 }
