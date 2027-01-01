@@ -1174,7 +1174,7 @@ describe("a project's secrets over HTTP", () => {
 
             return JSON.parse(text) as {
                 items: Record<string, unknown>[]
-                connections: { id: string; keeps: string; address: string | null }[]
+                connections: { id: string; keeps: string; address: string | null; change?: string }[]
                 places: { connectionId: string; name: string; change: string }[]
             }
         }
@@ -1459,6 +1459,26 @@ describe("a project's secrets over HTTP", () => {
 
             expect(await changeOf(await holding('builder'))).toBe('protected')
             expect(await changeOf(admin)).toBe('allowed')
+        })
+
+        it('says of a chat connection who may set an address there, under a name nothing reads too', async () => {
+            const builder = await holding('builder')
+            const admin = await holding('project_admin')
+            ;(people.get(admin.id) as Person).signedInAt = stale()
+            const of = async (who: Who) => (await listing(who)).connections.find((each) => each.id === chat)
+            const seen = await listing(builder)
+
+            expect(seen.places.filter((place) => place.connectionId === chat)).toEqual([])
+            expect(await of(builder)).toMatchObject({ change: 'protected' })
+            expect(await of(admin)).toMatchObject({ change: 'allowed' })
+            // A value sent by requests is judged by its name, so its connection says nothing.
+            expect(seen.connections.find((each) => each.id === api)).not.toHaveProperty('change')
+
+            await publish()
+
+            expect(await of(builder)).toMatchObject({ change: 'protected' })
+            expect(await of(admin)).toMatchObject({ change: 'step_up' })
+            expect(await of(owner)).toMatchObject({ change: 'allowed' })
         })
 
         it('is apart from a value of the same name that an action reads', async () => {

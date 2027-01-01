@@ -105,6 +105,12 @@ export function ProjectSecrets() {
     )
 }
 
+/** What the draft calls the channels that post to what is kept of a name for a connection. */
+const postingTo = ({ readers }: NamedSecret, connection: string) =>
+    readers
+        .filter(({ owner, connection: id }) => owner.kind === 'channel' && id.toLowerCase() === connection)
+        .map(({ owner }) => owner.name || owner.id)
+
 function Row({
     project,
     secret,
@@ -124,7 +130,7 @@ function Row({
     back: (target: () => HTMLElement | null) => void
 }) {
     const { t } = useTranslation('build')
-    // Where a value can be kept: the connections its requests go through, and those one is kept for.
+    // Where a value can be kept: the connections it is read through, and those one is kept for.
     const through = new Set([
         ...secret.readers.map((reader) => reader.connection.toLowerCase()),
         ...(view?.items.filter((value) => value.name === secret.name).map((value) => value.connectionId) ??
@@ -148,6 +154,10 @@ function Row({
                             key={connection.id}
                             name={secret.name}
                             connection={connection}
+                            channels={postingTo(secret, connection.id)}
+                            off={
+                                connections?.find((each) => each.id === connection.id)?.status === 'disabled'
+                            }
                             view={view}
                             refresh={refresh}
                             read={secret.readers.some(
@@ -176,7 +186,7 @@ function Row({
     )
 }
 
-/** Where a reader finds it: an HTTP request reads the project's value before its connection's. */
+/** Where a reader finds it: the project's value, where it keeps one, comes before its connection's. */
 function Held({
     reader,
     connections,
@@ -188,13 +198,12 @@ function Held({
 }) {
     const { t } = useTranslation('build')
     const { state, connection } = { connection: undefined, ...heldBy(reader, connections) }
-    // A channel's webhook address is read from its connection alone.
     const request = reader.owner.kind === 'action'
-    const own =
-        request &&
-        view?.items.some((value) => value.name === reader.asked && value.connectionId === connection?.id)
+    const own = view?.items.some(
+        (value) => value.name === reader.asked && value.connectionId === connection?.id
+    )
     // Without the list of values, the project may keep one that the connection does not.
-    const missing = !request ? 'secretMissing' : view ? 'secretMissingBoth' : 'secretOwnMissing'
+    const missing = !view ? 'secretOwnMissing' : request ? 'secretMissingBoth' : 'hookMissingBoth'
     const said = own ? 'secretByProject' : state === 'missing' ? missing : STATES[state]
     const words = t(`variables.${said}`, { connection: connection?.name })
     const fine = own || state === 'kept' || state === 'unknown' || said === 'secretOwnMissing'

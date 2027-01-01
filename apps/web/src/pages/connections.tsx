@@ -1096,8 +1096,13 @@ function Tester({
 }
 
 /** Whether projects may keep values of their own for a connection of this kind. */
-const takesProjectSecrets = ({ fields, otherSecrets }: NonNullable<ConnectorKindView['connection']>) =>
-    otherSecrets !== undefined && fields.some((field) => field.sendsSecrets?.includes('*'))
+const takesProjectSecrets = ({
+    fields,
+    otherSecrets,
+    keepsAddresses
+}: NonNullable<ConnectorKindView['connection']>) =>
+    keepsAddresses === true ||
+    (otherSecrets !== undefined && fields.some((field) => field.sendsSecrets?.includes('*')))
 
 function Deleter({
     view,

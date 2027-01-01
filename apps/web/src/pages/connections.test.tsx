@@ -1259,7 +1259,7 @@ describe('what a connector says of its connections, in Thai', () => {
         expect(text).toContain('อยู่ในหน้าตั้งค่าของ GitHub App ใต้หัวข้อ About')
         expect(text).toContain('ถ้าใช้ github.com ให้เว้นว่าง')
         expect(text).toContain('สร้างได้ที่ท้ายหน้าตั้งค่าของ GitHub App')
-        expect(text).toContain('URL ของ incoming webhook')
+        expect(text).toContain('ที่อยู่ webhook แบบ incoming')
 
         for (const english of ['On the App’s page.', 'Leave empty.', 'The .pem file.', 'A webhook URL.']) {
             expect(text).not.toContain(english)
@@ -1278,7 +1278,7 @@ describe('what a connector says of its connections, in Thai', () => {
         expect(text).toContain('Connection ที่โพสต์ผ่าน incoming webhook อย่างเดียวไม่ต้องใช้')
         expect(text).toContain('อยู่ในหน้าตั้งค่าของ GitHub App ใต้หัวข้อ About')
         expect(text).toContain('สร้างได้ที่ท้ายหน้าตั้งค่าของ GitHub App')
-        expect(text).toContain('URL ของ incoming webhook')
+        expect(text).toContain('ที่อยู่ webhook แบบ incoming')
         expect(text).not.toContain('Not needed to post only.')
     })
 })
@@ -1492,9 +1492,21 @@ describe('the values projects keep for a connection', () => {
         expect(document.activeElement).toBe(button('Save'))
     })
 
-    it.each([
+    it.each<[string, ConnectorKindView, boolean]>([
         ['says', HTTP, true],
-        ['does not say', GITHUB, false]
+        ['does not say', GITHUB, false],
+        [
+            'says, of a chat whose projects keep webhook URLs,',
+            {
+                ...CHAT,
+                connection: {
+                    ...(CHAT.connection as NonNullable<ConnectorKindView['connection']>),
+                    keepsAddresses: true
+                }
+            },
+            true
+        ],
+        ['does not say, of a chat whose projects keep none,', CHAT, false]
     ])('%s before deleting that they go with it', async (_, kind, says) => {
         await open(kind)
         await press('Delete…')

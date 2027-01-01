@@ -26,7 +26,13 @@ import { z } from 'zod'
 import { describe } from './api-docs.ts'
 import { readBody } from './body.ts'
 import { type Caller, type ClientIp, callerOf } from './client-ip.ts'
-import { checkConfig, checkSecrets, checkSentSecrets, movesEverySecret } from './connection-form.ts'
+import {
+    checkConfig,
+    checkSecrets,
+    checkSentSecrets,
+    keepsProjectAddresses,
+    movesEverySecret
+} from './connection-form.ts'
 import {
     loosens,
     MAX_LIMIT_PROJECTS,
@@ -359,7 +365,9 @@ export const kindView = (manifest: ConnectorManifest) => ({
     executorKinds: manifest.executors?.map((executor) => executor.kind) ?? [],
     executors: manifest.executors?.map(executorView) ?? [],
     /** Its settings and secrets, for the dashboard's form; null when it cannot be set up there. */
-    connection: manifest.connection ?? null
+    connection: manifest.connection
+        ? { ...manifest.connection, ...(keepsProjectAddresses(manifest) && { keepsAddresses: true }) }
+        : null
 })
 
 /** The refusal of settings or secrets that do not fit the connector of a kind. */

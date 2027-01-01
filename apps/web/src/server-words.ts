@@ -18,7 +18,7 @@ export interface Shown {
 }
 
 /** A list as Thai writes it between names that are not Thai, which want a space on each side of "and". */
-const list = (names: string[], locale: string) =>
+export const list = (names: string[], locale: string) =>
     new Intl.ListFormat(locale)
         .formatToParts(names)
         .map(({ type, value }) => (type === 'literal' && value.trim() ? ` ${value.trim()} ` : value))

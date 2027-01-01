@@ -24,6 +24,8 @@ export const secret = z.strictObject({
         )
 })
 
+const change = z.enum(['allowed', 'step_up', 'protected'])
+
 /** A connection a project may keep values for, as the values would be sent from it now. */
 const connection = z.strictObject({
     id: z.string(),
@@ -47,17 +49,20 @@ const connection = z.strictObject({
         .boolean()
         .describe(
             'False: this project may no longer use it, so what is kept for it is sent nowhere. Such a value can be deleted, not set.'
+        ),
+    change: change
+        .optional()
+        .describe(
+            'Of `keeps: address` only: whether you may set or delete a webhook URL here, under any name, whether or not `places` lists it. As `change` of a place.'
         )
 })
 
 const place = z.strictObject({
     connectionId: z.string(),
     name: z.string(),
-    change: z
-        .enum(['allowed', 'step_up', 'protected'])
-        .describe(
-            'Whether you may set or delete the value here: `step_up` after a passkey confirmation; `protected` not at all, as it takes a project admin: a name that reaches a protected environment, and every address of a webhook channel.'
-        )
+    change: change.describe(
+        'Whether you may set or delete the value here: `step_up` after a passkey confirmation; `protected` not at all, as it takes a project admin: a name that reaches a protected environment, and every address of a webhook channel.'
+    )
 })
 
 export const secrets = z.strictObject({
