@@ -145,20 +145,23 @@ describe('a refusal before a route', () => {
 describe('a step-up refusal on a page of settings', () => {
     const lacking = (lacks: 'confirmation' | 'passkey' | { unavailable: string }) =>
         ({ stepUpLacks: async () => lacks }) as unknown as OrgAuth
+    const minutes = { minutes: 5 }
 
-    it.each([
-        ['auth.step_up_required.invite', 'confirmation', { minutes: 5 }],
-        ['auth.passkey_required.invite', 'passkey', { minutes: 5 }],
-        [
-            'auth.passkey_unavailable.invite',
-            { unavailable: 'no address is configured' },
-            { minutes: 5, why: 'no address is configured' }
-        ]
-    ] as const)('names %s', async (id, lacks, params) => {
-        const refusal = await stepUpRefusal(lacking(lacks), 'u1', 'Inviting', 'retry', true, 'invite')
-        const named = wordedStepUp(refusal, 'invite')
+    describe.each(['invite', 'admin', 'older_release'] as const)('of %s', (of) => {
+        it.each([
+            ['auth.step_up_required', 'confirmation', minutes],
+            ['auth.passkey_required', 'passkey', minutes],
+            [
+                'auth.passkey_unavailable',
+                { unavailable: 'no address is configured' },
+                { ...minutes, why: 'no address is configured' }
+            ]
+        ] as const)('names %s', async (code, lacks, params) => {
+            const refusal = await stepUpRefusal(lacking(lacks), 'u1', 'Inviting', 'retry', true, of)
+            const named = wordedStepUp(refusal, of)
 
-        expect(named.words).toEqual({ id, params })
-        expect(untold(named)).toEqual([])
+            expect(named.words).toEqual({ id: `${code}.${of}`, params })
+            expect(untold(named)).toEqual([])
+        })
     })
 })

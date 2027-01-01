@@ -235,6 +235,8 @@ const CLOSED = {
     }
 }
 
+const UNSTORED = 'The draft cannot be stored'
+
 const isObject = (value: unknown): value is Record<string, unknown> =>
     typeof value === 'object' && value !== null && !Array.isArray(value)
 
@@ -1317,11 +1319,16 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
             return problem(c, {
                 status: 422,
                 code: 'validation.failed',
-                title: 'The draft cannot be stored',
-                detail:
-                    cannot.reason === 'depth'
-                        ? `The document is nested more than ${LIMITS.depth} levels deep. Flatten it and save again.`
-                        : 'The document has the character U+0000 or half of a surrogate pair in a value or key. Remove it and save again.'
+                ...(cannot.reason === 'depth'
+                    ? said('validation.failed.draft_depth', {
+                          params: { max: LIMITS.depth },
+                          title: UNSTORED,
+                          detail: `The document is nested more than ${LIMITS.depth} levels deep. Flatten it and save again.`
+                      })
+                    : said('validation.failed.draft_unstorable', {
+                          title: UNSTORED,
+                          detail: 'The document has the character U+0000 or half of a surrogate pair in a value or key. Remove it and save again.'
+                      }))
             })
         }
 
@@ -1336,8 +1343,10 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
             return problem(c, {
                 status: 422,
                 code: 'validation.failed',
-                title: 'The draft cannot be stored',
-                detail: 'The document has a number outside the supported JSON range. Use a finite number and save again.'
+                ...said('validation.failed.draft_number', {
+                    title: UNSTORED,
+                    detail: 'The document has a number outside the supported JSON range. Use a finite number and save again.'
+                })
             })
 
         const now = options.clock.now()

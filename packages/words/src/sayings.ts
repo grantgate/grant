@@ -1418,5 +1418,39 @@ export const SAYINGS = {
     },
     'not_found.audit_project': { fields: titled, params: { project: 'string' } },
     'auth.forbidden.audit': { fields: titled, params: {} },
-    'auth.forbidden.audit_project': { fields: titled, params: {} }
+    'auth.forbidden.audit_project': { fields: titled, params: {} },
+    // Settings of the older release route
+    'request.too_large.older_release': { fields: titled, params: { kb: 'number' } },
+    'not_found.older_release': { fields: titled, params: {} },
+    'auth.forbidden.older_release': { fields: titled, params: {} },
+    'validation.failed.older_release': { fields: titled, params: {} },
+    'validation.failed.older_release_if_match': { fields: titled, params: {} },
+    'legacy_shim.changed.if_match': { fields: titled, params: {} },
+    'legacy_shim.changed.meanwhile': { fields: titled, params: {} },
+    'legacy_shim.changed.secret': { fields: titled, params: {} },
+    'auth.step_up_required.older_release': { fields: titled, params: { minutes: 'number' } },
+    'auth.passkey_required.older_release': { fields: titled, params: { minutes: 'number' } },
+    'auth.passkey_unavailable.older_release': {
+        fields: titled,
+        params: { minutes: 'number', why: 'quoted' }
+    },
+    'validation.older_release.long': { fields: message, params: { max: 'number' } },
+    'validation.older_release.short': { fields: message, params: { min: 'number' } },
+    'validation.older_release.empty': { fields: message, params: {} },
+    'validation.older_release.edges': { fields: message, params: {} },
+    'validation.older_release.unfit': { fields: message, params: {} },
+    'validation.older_release.repositories': { fields: message, params: { max: 'number' } },
+    'legacy_shim.project_not_found': { fields: message, params: { project: 'string' } },
+    'legacy_shim.not_published': { fields: message, params: { project: 'string' } },
+    'legacy_shim.config_unreadable': { fields: message, params: { project: 'string' } },
+    'legacy_shim.no_api_type': { fields: message, params: { project: 'string' } },
+    'legacy_shim.unknown_type': { fields: message, params: { project: 'string', type: 'string' } },
+    'legacy_shim.type_without_api.source': { fields: message, params: { type: 'string', fields: 'list' } },
+    'legacy_shim.type_without_api.none': { fields: message, params: { type: 'string' } },
+    'legacy_shim.unknown_field': { fields: message, params: { type: 'string', field: 'string' } },
+    'legacy_shim.field_type': { fields: message, params: { field: 'string' } },
+    // A draft that cannot be stored
+    'validation.failed.draft_depth': { fields: titled, params: { max: 'number' } },
+    'validation.failed.draft_unstorable': { fields: titled, params: {} },
+    'validation.failed.draft_number': { fields: titled, params: {} }
 } as const satisfies Record<string, Saying>

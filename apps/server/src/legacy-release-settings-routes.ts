@@ -8,6 +8,7 @@ import { isFresh } from '@grantgate/auth'
 import { canonicalJson, narrowedFields, type ReleaseType, takesSent } from '@grantgate/config-model'
 import type { Clock, IdGenerator } from '@grantgate/core'
 import type { ConfigStore, LegacyShimStore, OrgSecretRow } from '@grantgate/db'
+import { said, type Words } from '@grantgate/words'
 import { type Context, Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { z } from 'zod'
@@ -17,7 +18,7 @@ import { type Caller, type ClientIp, callerOf } from './client-ip.ts'
 import { LEGACY_SECRET_NAME } from './legacy-release-routes.ts'
 import { legacyReleaseSetting } from './legacy-release-setting.ts'
 import * as api from './legacy-release-settings-routes.docs.ts'
-import { type OrgAuth, orgAccess, stepUpRefusal } from './org-access.ts'
+import { type OrgAuth, orgAccess, stepUpRefusal, wordedStepUp } from './org-access.ts'
 import { problem } from './problem.ts'
 import { releaseTypeReader } from './releases.ts'
 import type { SecretVault } from './secret-vault.ts'
@@ -68,23 +69,42 @@ const MAX_SECRET = 1024
 // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what it refuses
 const UNFIT = /[\u0000-\u001f\u007f]|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/
 
+const EDGES = 'Has a space or a line break at an end: remove it'
+const UNFIT_TEXT = 'Has a control character or half of a surrogate pair: remove it'
+const atMost = (max: number) => `At most ${max} characters`
+const AT_LEAST = `At least ${MIN_SECRET} characters`
+const TOO_MANY = `At most ${MAX_REPOSITORIES} repositories`
+/** Zod's own words, set here because a page can send an empty name and says them in its language. */
+const EMPTY = 'Too small: expected string to have >=1 characters'
+
+/** What names each message of the schemas below, so that a page can say it in another language. */
+const SCHEMA_WORDS = new Map<string, Words>(
+    [
+        said('validation.older_release.empty', { message: EMPTY }),
+        said('validation.older_release.edges', { message: EDGES }),
+        said('validation.older_release.unfit', { message: UNFIT_TEXT }),
+        ...[100, 200, MAX_SECRET].map((max) =>
+            said('validation.older_release.long', { params: { max }, message: atMost(max) })
+        ),
+        said('validation.older_release.short', { params: { min: MIN_SECRET }, message: AT_LEAST }),
+        said('validation.older_release.repositories', {
+            params: { max: MAX_REPOSITORIES },
+            message: TOO_MANY
+        })
+    ].map(({ message, words }) => [message, words])
+)
+
 /** One line without control characters or half of a surrogate pair, with no space at either end. */
 const oneLine = (max: number) =>
     z
         .string()
-        .min(1)
-        .max(max, `At most ${max} characters`)
-        .refine((value) => value === value.trim(), 'Has a space or a line break at an end: remove it')
-        .refine(
-            (value) => !UNFIT.test(value),
-            'Has a control character or half of a surrogate pair: remove it'
-        )
+        .min(1, EMPTY)
+        .max(max, atMost(max))
+        .refine((value) => value === value.trim(), EDGES)
+        .refine((value) => !UNFIT.test(value), UNFIT_TEXT)
 
 const secretBody = z.strictObject({
-    value: oneLine(MAX_SECRET).refine(
-        (value) => value.length >= MIN_SECRET,
-        `At least ${MIN_SECRET} characters`
-    )
+    value: oneLine(MAX_SECRET).refine((value) => value.length >= MIN_SECRET, AT_LEAST)
 })
 
 const settingBody = z.strictObject({
@@ -96,10 +116,7 @@ const settingBody = z.strictObject({
                 artifactField: z.record(oneLine(100), oneLine(100))
             })
         )
-        .refine(
-            (map) => Object.keys(map).length <= MAX_REPOSITORIES,
-            `At most ${MAX_REPOSITORIES} repositories`
-        )
+        .refine((map) => Object.keys(map).length <= MAX_REPOSITORIES, TOO_MANY)
 })
 
 type Repositories = z.infer<typeof settingBody>['repositories']
@@ -109,15 +126,20 @@ const pointerPart = (part: string) => part.replaceAll('~', '~0').replaceAll('/',
 const takesApi = (type: ReleaseType) => type.detection.sources.some((source) => takesSent(source, 'api'))
 
 /** What to change so that `type`, which takes nothing from the API, can be given an artifact. */
-function withoutApi(type: ReleaseType): string {
-    const fields = narrowedFields(type.detection.sources, 'api')
-        .map((field) => `\`${field}\``)
-        .join(' and ')
+function withoutApi(type: ReleaseType) {
+    const narrowed = narrowedFields(type.detection.sources, 'api')
+    const fields = narrowed.map((field) => `\`${field}\``).join(' and ')
     const change = fields
         ? `its \`api\` source names ${fields}, which no announcement does. Remove ${fields} from that source`
         : 'it has no detection source `api`. Add one'
+    const message = `${type.id} does not accept releases from the API: ${change} and publish, or choose no field for it.`
 
-    return `${type.id} does not accept releases from the API: ${change} and publish, or choose no field for it.`
+    return fields
+        ? said('legacy_shim.type_without_api.source', {
+              params: { type: type.id, fields: [...narrowed] },
+              message
+          })
+        : said('legacy_shim.type_without_api.none', { params: { type: type.id }, message })
 }
 
 /** Field types the artifact of an old payload, one text, can be. */
@@ -158,8 +180,11 @@ export function legacyReleaseSettingsRoutes(options: LegacyReleaseSettingsOption
                 problem(c, {
                     status: 413,
                     code: 'request.too_large',
-                    title: 'Body too large',
-                    detail: `These settings may be at most ${BODY_LIMIT / 1024} KB.`
+                    ...said('request.too_large.older_release', {
+                        params: { kb: BODY_LIMIT / 1024 },
+                        title: 'Body too large',
+                        detail: `These settings may be at most ${BODY_LIMIT / 1024} KB.`
+                    })
                 })
         })
     )
@@ -181,8 +206,10 @@ export function legacyReleaseSettingsRoutes(options: LegacyReleaseSettingsOption
                 response: problem(c, {
                     status: 404,
                     code: 'not_found',
-                    title: 'Not found',
-                    detail: 'This Grant does not run the older release route for this organization.'
+                    ...said('not_found.older_release', {
+                        title: 'Not found',
+                        detail: 'This Grant does not run the older release route for this organization.'
+                    })
                 })
             }
         }
@@ -194,8 +221,10 @@ export function legacyReleaseSettingsRoutes(options: LegacyReleaseSettingsOption
                 response: problem(c, {
                     status: 403,
                     code: 'auth.forbidden',
-                    title: 'Owners only',
-                    detail: 'Only owners of the organization can see or change these settings.'
+                    ...said('auth.forbidden.older_release', {
+                        title: 'Owners only',
+                        detail: 'Only owners of the organization can see or change these settings.'
+                    })
                 })
             }
         }
@@ -203,13 +232,19 @@ export function legacyReleaseSettingsRoutes(options: LegacyReleaseSettingsOption
         return found
     }
 
-    const invalid = (c: Context, errors: unknown[]) =>
+    const invalid = (c: Context, errors: Array<{ message: string }>) =>
         problem(c, {
             status: 422,
             code: 'validation.failed',
-            title: 'Invalid settings',
-            detail: 'Fix what is listed and save again.',
-            errors
+            ...said('validation.failed.older_release', {
+                title: 'Invalid settings',
+                detail: 'Fix what is listed and save again.'
+            }),
+            errors: errors.map((error) => {
+                const words = SCHEMA_WORDS.get(error.message)
+
+                return words ? { ...error, words } : error
+            })
         })
 
     const secretView = (row: Pick<OrgSecretRow, 'version' | 'fingerprint' | 'updatedAt'>) => ({
@@ -220,44 +255,58 @@ export function legacyReleaseSettingsRoutes(options: LegacyReleaseSettingsOption
 
     /** What is wrong with what would be saved, against the projects as they are published now. */
     async function check(orgId: string, repositories: Repositories) {
-        const issues: Array<{ pointer: string; code: string; message: string }> = []
+        const issues: Array<{ pointer: string; code: string; message: string; words: Words }> = []
 
         for (const [repository, { project: slug, artifactField }] of Object.entries(repositories)) {
             const at = `/repositories/${pointerPart(repository)}`
-            const add = (pointer: string, code: string, message: string) => {
-                issues.push({ pointer: `${at}/${pointer}`, code, message })
+            const add = (pointer: string, code: string, text: { message: string; words: Words }) => {
+                issues.push({ pointer: `${at}/${pointer}`, code, ...text })
             }
             const project = await store.findProject(orgId, slug)
 
             // By its slug only: that is what the setting holds.
             if (!project || project.slug !== slug) {
-                add('project', 'project_not_found', `This organization has no project ${slug}.`)
+                const message = `This organization has no project ${slug}.`
+                const params = { project: slug }
+                add(
+                    'project',
+                    'project_not_found',
+                    said('legacy_shim.project_not_found', { params, message })
+                )
                 continue
             }
 
             const published = await store.getPublished(project.id)
 
             if (!published) {
-                add('project', 'not_published', `Publish project ${slug} first, then map it.`)
+                const message = `Publish project ${slug} first, then map it.`
+                add(
+                    'project',
+                    'not_published',
+                    said('legacy_shim.not_published', { params: { project: slug }, message })
+                )
                 continue
             }
 
             const read = releaseTypesOf(published)
 
             if (!read.ok) {
+                const message = `This version of Grant cannot read the published configuration of project ${slug}. Upgrade Grant, or publish the configuration again.`
+                const params = { project: slug }
                 add(
                     'project',
                     'config_unreadable',
-                    `This version of Grant cannot read the published configuration of project ${slug}. Upgrade Grant, or publish the configuration again.`
+                    said('legacy_shim.config_unreadable', { params, message })
                 )
                 continue
             }
 
             if (!read.types.some(takesApi)) {
+                const message = `No release type of ${slug} accepts releases from the API. Give one a detection source \`api\` with no \`source\` or \`workflow\`, and publish.`
                 add(
                     'project',
                     'no_api_type',
-                    `No release type of ${slug} accepts releases from the API. Give one a detection source \`api\` with no \`source\` or \`workflow\`, and publish.`
+                    said('legacy_shim.no_api_type', { params: { project: slug }, message })
                 )
                 continue
             }
@@ -268,13 +317,22 @@ export function legacyReleaseSettingsRoutes(options: LegacyReleaseSettingsOption
                 const field = type?.fields.find((candidate) => candidate.key === key)
 
                 if (!type) {
-                    add(pointer, 'unknown_type', `${slug} has no release type ${typeId}.`)
+                    const message = `${slug} has no release type ${typeId}.`
+                    const params = { project: slug, type: typeId }
+                    add(pointer, 'unknown_type', said('legacy_shim.unknown_type', { params, message }))
                 } else if (!takesApi(type)) {
                     add(pointer, 'type_without_api', withoutApi(type))
                 } else if (!field) {
-                    add(pointer, 'unknown_field', `${typeId} has no field ${key}.`)
+                    const message = `${typeId} has no field ${key}.`
+                    const params = { type: typeId, field: key }
+                    add(pointer, 'unknown_field', said('legacy_shim.unknown_field', { params, message }))
                 } else if (!ARTIFACT_FIELDS.has(field.type)) {
-                    add(pointer, 'field_type', `The field ${key} must be text, a URL or an image reference.`)
+                    const message = `The field ${key} must be text, a URL or an image reference.`
+                    add(
+                        pointer,
+                        'field_type',
+                        said('legacy_shim.field_type', { params: { field: key }, message })
+                    )
                 }
             }
         }
@@ -311,11 +369,15 @@ export function legacyReleaseSettingsRoutes(options: LegacyReleaseSettingsOption
             {
                 status,
                 code: 'legacy_shim.changed',
-                title: status === 428 ? 'If-Match required' : 'Changed meanwhile',
-                detail:
-                    status === 428
-                        ? 'Send If-Match with the ETag that GET answered, so nobody undoes a save they have not seen.'
-                        : 'The repositories were saved again after they were read. Load them again and reapply your change.'
+                ...(status === 428
+                    ? said('legacy_shim.changed.if_match', {
+                          title: 'If-Match required',
+                          detail: 'Send If-Match with the ETag that GET answered, so nobody undoes a save they have not seen.'
+                      })
+                    : said('legacy_shim.changed.meanwhile', {
+                          title: 'Changed meanwhile',
+                          detail: 'The repositories were saved again after they were read. Load them again and reapply your change.'
+                      }))
             },
             { etag: etagOf(stored) }
         )
@@ -334,8 +396,10 @@ export function legacyReleaseSettingsRoutes(options: LegacyReleaseSettingsOption
             return problem(c, {
                 status: 400,
                 code: 'validation.failed',
-                title: 'If-Match not understood',
-                detail: 'Send If-Match with exactly the ETag that GET answered: not a weak (W/) one, and not *.'
+                ...said('validation.failed.older_release_if_match', {
+                    title: 'If-Match not understood',
+                    detail: 'Send If-Match with exactly the ETag that GET answered: not a weak (W/) one, and not *.'
+                })
             })
         }
 
@@ -388,7 +452,10 @@ export function legacyReleaseSettingsRoutes(options: LegacyReleaseSettingsOption
 
         if (!isFresh(session, clock.now())) {
             const what = 'Setting the secret of the older release route'
-            return problem(c, await stepUpRefusal(auth, session.user.id, what, 'save it again'))
+            const then = 'save it again'
+            const refusal = await stepUpRefusal(auth, session.user.id, what, then, true, 'older_release')
+
+            return problem(c, wordedStepUp(refusal, 'older_release'))
         }
 
         const body = await readBody(c, secretBody)
@@ -420,8 +487,10 @@ export function legacyReleaseSettingsRoutes(options: LegacyReleaseSettingsOption
             return problem(c, {
                 status: 409,
                 code: 'legacy_shim.changed',
-                title: 'Changed meanwhile',
-                detail: 'The secret was changed at the same moment. Send it again.'
+                ...said('legacy_shim.changed.secret', {
+                    title: 'Changed meanwhile',
+                    detail: 'The secret was changed at the same moment. Send it again.'
+                })
             })
         }
 
