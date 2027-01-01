@@ -1601,6 +1601,17 @@ export const SAYINGS = {
         fields: message,
         params: { name: 'string', code: 'string' }
     },
+    'connection_check.own_address.set': {
+        fields: message,
+        params: { project: 'string', name: 'string' }
+    },
+    'connection_check.own_address.wrong': {
+        fields: message,
+        params: { project: 'string', name: 'string', service: 'string' }
+    },
+    'connection_check.own_address.unread': { fields: message, params: { project: 'string' } },
+    'connection_check.used_by': { fields: hint, params: { channels: 'list' } },
+    'connection_check.used_by_more': { fields: hint, params: { channels: 'list', more: 'number' } },
     'failure.secret_not_set': { fields: advised, params: { name: 'string' } },
     // An HTTP connection's test
     'connection_check.http.base_url': { fields: message, params: {} },

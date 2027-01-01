@@ -34,6 +34,7 @@ import {
 } from '@grantgate/core'
 import { type CardLease, type CardRecord, type JobRow, openSqlite, type ProjectRow } from '@grantgate/db'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { channelPace } from './card-delivery.ts'
 import { cardJudgement } from './card-judgement.ts'
 import { createJobRunner, DeferJob } from './jobs.ts'
 import { capturedLog, DRIVER, driverError, SECRET } from './leak.fixtures.ts'
@@ -879,6 +880,74 @@ describe('release cards', () => {
         expect(await cards(release)).toMatchObject([
             { updateMode: 'thread', threadKey: `grant-releases-${release}`, seq: 2 }
         ])
+    })
+
+    it('asks for the notifier of a webhook channel with the project and the name of its address', async () => {
+        const asked: unknown[] = []
+        await publish((document) => {
+            document.channels.push({
+                id: 'ops',
+                kind: 'google_chat',
+                connection: CHAT,
+                target: 'OPS_HOOK',
+                mode: 'webhook'
+            })
+            document.routing = [{ id: 'all', when: 'true', channels: ['releases', 'ops'] }]
+        })
+        const release = await announce()
+        const recording = releaseCardHandler({
+            store,
+            notifierFor: (connection, _signal, webhook) => {
+                asked.push(webhook)
+                return notifierOf(connection.id)
+            },
+            baseUrl: BASE,
+            clock,
+            ids,
+            log: { warn: () => {} }
+        })
+
+        await recording(job(release), { signal: new AbortController().signal })
+
+        expect(asked).toHaveLength(2)
+        expect(asked).toEqual(expect.arrayContaining([undefined, { projectId: project, name: 'OPS_HOOK' }]))
+    })
+
+    it('keeps of a failed send only what its notifier says may be kept', async () => {
+        const quoted = new ConnectorError('invalid_request', 'Refused: https://hooks.example.com/T0KEN', {
+            retryable: false,
+            sentToProvider: 'yes',
+            providerStatus: 400
+        })
+        const kept = new ConnectorError('invalid_request', 'Withheld.', {
+            retryable: false,
+            sentToProvider: 'yes',
+            providerStatus: 400
+        })
+        await publish()
+        const release = await announce()
+        failNext = quoted
+
+        const { entries, row } = await runLogged(release, {}, (connection) => ({
+            ...notifierOf(connection),
+            withheld: (error) => (error === quoted ? kept : error)
+        }))
+
+        expect(row.lastError?.message).toContain('releases: Withheld.')
+        expect(JSON.stringify([entries, row])).not.toContain('T0KEN')
+    })
+
+    it('holds a webhook channel for its own project only, and an app channel for every project', () => {
+        const pace = channelPace()
+        const channel = (mode: 'app' | 'webhook') =>
+            ({ id: 'ops', kind: 'google_chat', connection: CHAT, target: 'OPS', mode, locale: 'en' }) as const
+        const at = now.getTime()
+
+        pace.limited('p-1', channel('webhook'), at, 10_000)
+        expect(pace.left('p-1', channel('webhook'), at)).toBe(10_000)
+        expect(pace.left('p-2', channel('webhook'), at)).toBe(0)
+        pace.limited('p-1', channel('app'), at, 10_000)
+        expect(pace.left('p-2', channel('app'), at)).toBe(10_000)
     })
 
     it('chooses how a card is kept up to date from what the channel can do', () => {

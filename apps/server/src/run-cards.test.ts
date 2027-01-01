@@ -284,6 +284,24 @@ describe('a run that waits for approval', () => {
     })
 
     it.each([
+        ['a webhook channel, with its project and the name of its address', 'webhook'],
+        ['an app channel, with neither', 'app']
+    ] as const)('asks for the notifier of %s', async (_what, mode) => {
+        const asked: unknown[] = []
+        await configured(mode)
+        const runId = await waiting()
+
+        await show(runId, {
+            notifierFor: (_connection, _signal, webhook) => {
+                asked.push(webhook)
+                return { notifier, manifest }
+            }
+        })
+
+        expect(asked).toEqual([mode === 'webhook' ? { projectId, name: 'spaces/AAA' } : undefined])
+    })
+
+    it.each([
         ['on a webhook channel', 'webhook', true],
         ['where runs are not turned on, which deciding does not ask', 'app', undefined]
     ] as const)('has the buttons %s', async (_where, mode, runActions) => {

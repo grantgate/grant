@@ -65,29 +65,33 @@ const timerWait = (ms: number) => new Promise<void>((resolve) => setTimeout(reso
 export function channelPace() {
     /** Each channel's hold, and how many limits it met since a send that went through. */
     const held = new Map<string, { until: number; inRow: number }>()
-    const keyOf = ({ connection, target }: Channel) => `${connection} ${target}`
+    // A webhook channel posts to the address under its name, which its project may keep of its own: projects
+    // of one name and connection may post to different spaces, so none holds another's.
+    const keyOf = (projectId: string, { connection, mode, target }: Channel) =>
+        mode === 'webhook' ? `${connection} ${projectId} ${target}` : `${connection} ${target}`
 
     return {
         /** The chat refused a send for now: holds the channel, and says for how long. */
-        limited(channel: Channel, now: number, asked?: number) {
-            const state = held.get(keyOf(channel)) ?? { until: 0, inRow: 0 }
+        limited(projectId: string, channel: Channel, now: number, asked?: number) {
+            const key = keyOf(projectId, channel)
+            const state = held.get(key) ?? { until: 0, inRow: 0 }
 
             // Sends already on their way when the chat first refused are one limit, not several.
             if (state.inRow === 0 || now >= state.until) state.inRow += 1
             const backoff = Math.min(CARD_LIMIT_BACKOFF_MAX_MS, CARD_BUSY_RETRY_MS * 2 ** (state.inRow - 1))
             state.until = Math.max(state.until, now + Math.max(CARD_BUSY_RETRY_MS, asked ?? backoff))
-            held.set(keyOf(channel), state)
+            held.set(key, state)
 
             return state.until - now
         },
         /** A send the chat took: the next limit counts as the first again. */
-        sent(channel: Channel) {
-            const state = held.get(keyOf(channel))
+        sent(projectId: string, channel: Channel) {
+            const state = held.get(keyOf(projectId, channel))
             if (state) state.inRow = 0
         },
         /** How long the channel is still to be left alone; 0 when it is not. */
-        left(channel: Channel, now: number) {
-            return Math.max(0, (held.get(keyOf(channel))?.until ?? 0) - now)
+        left(projectId: string, channel: Channel, now: number) {
+            return Math.max(0, (held.get(keyOf(projectId, channel))?.until ?? 0) - now)
         }
     }
 }
@@ -100,6 +104,14 @@ const askedToSlowDown = (error: unknown): error is ConnectorError =>
 export interface CardNotifier {
     notifier: Notifier
     manifest: NotifierManifest
+    /** A failure of a send as it may be kept and logged, without a credential it may quote. */
+    withheld?: (error: unknown) => unknown
+}
+
+/** The webhook channel a card is about to be sent to: whose it is, and the name of its address. */
+export interface WebhookTarget {
+    projectId: string
+    name: string
 }
 
 export interface CardDeliveryOptions {
@@ -109,8 +121,15 @@ export interface CardDeliveryOptions {
             CardMessageStore,
             'markCardSend' | 'recordCardMessage' | 'releaseCardMessage' | 'redrawIfRestored'
         >
-    /** The connection's notifier, bound to it (11 §9); undefined when its connector posts no cards. */
-    notifierFor: (connection: ConnectionRow, signal: AbortSignal) => CardNotifier | undefined
+    /**
+     * The connection's notifier, bound to it (11 §9); undefined when its connector posts no cards. With
+     * `webhook`, the address that name holds is the project's own where it keeps one.
+     */
+    notifierFor: (
+        connection: ConnectionRow,
+        signal: AbortSignal,
+        webhook?: WebhookTarget
+    ) => CardNotifier | undefined
     clock: Clock
     ids: IdGenerator
     /** What the logs call a card, such as `run card`. A release card unless given. */
@@ -225,6 +244,7 @@ export const editing = (notifier: Notifier): notifier is Editing => notifier.upd
 /** One card about to be sent, under its lease. */
 export interface CardSend {
     scope: { orgId: string }
+    projectId: string
     channel: Channel
     card: CardNotifier
     leased: CardMessageRow
@@ -302,7 +322,8 @@ export function cardDelivery(options: CardDeliveryOptions) {
             )
         }
 
-        const card = options.notifierFor(connection, signal)
+        const webhook = channel.mode === 'webhook' ? { projectId, name: channel.target } : undefined
+        const card = options.notifierFor(connection, signal, webhook)
 
         if (!card) {
             throw new PermanentJobError(
@@ -318,7 +339,7 @@ export function cardDelivery(options: CardDeliveryOptions) {
             )
         }
 
-        const left = pace.left(channel, clock.now().getTime())
+        const left = pace.left(projectId, channel, clock.now().getTime())
 
         if (left > 0) {
             throw new ConnectorError(
@@ -332,10 +353,10 @@ export function cardDelivery(options: CardDeliveryOptions) {
     }
 
     /** Holds the channel where the chat asked for that; the failure then says for how long. */
-    function heed(channel: Channel, error: unknown) {
+    function heed(projectId: string, channel: Channel, error: unknown) {
         if (!askedToSlowDown(error)) return error
 
-        const wait = pace.limited(channel, clock.now().getTime(), error.options.retryAfterMs)
+        const wait = pace.limited(projectId, channel, clock.now().getTime(), error.options.retryAfterMs)
 
         return error.amended({ retryAfterMs: wait })
     }
@@ -386,6 +407,7 @@ export function cardDelivery(options: CardDeliveryOptions) {
      */
     function cardSender({
         scope,
+        projectId,
         channel,
         card,
         leased,
@@ -439,11 +461,11 @@ export function cardDelivery(options: CardDeliveryOptions) {
             try {
                 const options = updateMode === 'thread' ? { threadKey } : {}
                 const ref = await card.notifier.post(target, message, options)
-                pace.sent(channel)
+                pace.sent(projectId, channel)
 
                 return record(ref)
             } catch (thrown) {
-                const error = heed(channel, thrown)
+                const error = heed(projectId, channel, card.withheld?.(thrown) ?? thrown)
                 if (!mayHaveArrived(error)) {
                     if (anew) {
                         const unnoted = 'could not note that a card was refused, so no retry posts it'
@@ -474,11 +496,11 @@ export function cardDelivery(options: CardDeliveryOptions) {
 
             try {
                 await notifier.update(ref, message)
-                pace.sent(channel)
+                pace.sent(projectId, channel)
 
                 return record(ref)
             } catch (thrown) {
-                const error = heed(channel, thrown)
+                const error = heed(projectId, channel, card.withheld?.(thrown) ?? thrown)
                 if (cannotUpdate(error)) {
                     if (reposts) return post()
 

@@ -1234,6 +1234,9 @@ describe.each(harnesses)('ConfigStore on %s', (_name, make) => {
         expect(await listed(ids.next())).toEqual([])
         expect(await listed(org, 10, 'not-an-id')).toEqual([])
         const first = await store.findProject(org, `a-${tail}`)
+        // Each row says whose it is: a project keeps values of its own.
+        const [row] = await store.connectionChannels({ orgId: org }, chat, 1)
+        expect(row?.projectId).toBe(first?.id)
         // Of the projects named only, before the limit is counted.
         const second = await store.findProject(org, `b-${tail}`)
         const theirs = async (projectIds: string[]) =>

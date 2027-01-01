@@ -73,7 +73,7 @@ describe('what counts as quoting a credential', () => {
 describe('a credential that is part of the connection’s own host name', () => {
     const watching = () => {
         const seen = holding('acme', 'acme.example:8443-9f8e')
-        watched(context().ctx, seen, RUN)
+        watched(context().ctx, seen, { runId: RUN })
         return seen
     }
 
@@ -136,7 +136,7 @@ describe('a connector context that is watched', () => {
         const seen = watch()
         const { ctx } = context()
 
-        expect(await watched(ctx, seen, RUN).secrets.get('API_TOKEN')).toBe(SECRET)
+        expect(await watched(ctx, seen, { runId: RUN }).secrets.get('API_TOKEN')).toBe(SECRET)
 
         expect(seen.quoted(`Bearer ${SECRET}`)).toBe(true)
     })
@@ -144,7 +144,7 @@ describe('a connector context that is watched', () => {
     it.each(['set', 'get'] as const)('remembers a credential that passes through kv.%s', async (way) => {
         const seen = watch()
         const { ctx } = context()
-        const kv = watched(ctx, seen, RUN).kv
+        const kv = watched(ctx, seen, { runId: RUN }).kv
 
         if (way === 'set') await kv.set('token', { value: TOKEN }, 60)
         else {
@@ -157,7 +157,7 @@ describe('a connector context that is watched', () => {
 
     it('takes a short value kept in kv for no credential', async () => {
         const seen = watch()
-        const kv = watched(context().ctx, seen, RUN).kv
+        const kv = watched(context().ctx, seen, { runId: RUN }).kv
 
         await kv.set('default-branch', 'trunk', 60)
         await kv.delete('default-branch')
@@ -169,7 +169,7 @@ describe('a connector context that is watched', () => {
     it('says which run a line is about, and withholds one that may quote a credential', async () => {
         const seen = holding(SECRET)
         const { ctx, lines } = context()
-        const { log } = watched(ctx, seen, RUN)
+        const { log } = watched(ctx, seen, { runId: RUN })
 
         log.info('the target is slow', { host: 'deploy.acme.example' })
         log.debug(`sent ${SECRET}`)
@@ -189,7 +189,9 @@ describe('a connector context that is watched', () => {
             throw new Error('the log is closed')
         })
 
-        expect(() => watched(context(failing).ctx, watch(), RUN).log.info('accepted')).not.toThrow()
+        expect(() =>
+            watched(context(failing).ctx, watch(), { runId: RUN }).log.info('accepted')
+        ).not.toThrow()
         expect(failing).toHaveBeenCalled()
     })
 })

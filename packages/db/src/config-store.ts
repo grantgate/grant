@@ -45,6 +45,7 @@ export interface ProjectRow {
 }
 
 export interface ConnectionChannel {
+    projectId: string
     projectSlug: string
     channelId: string
     mode: string

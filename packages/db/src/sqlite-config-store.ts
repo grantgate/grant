@@ -875,6 +875,7 @@ export function createSqliteConfigStore(driver: SqliteDriver): ConfigStore {
 
             return db
                 .select({
+                    projectId: projectChannel.projectId,
                     projectSlug: project.slug,
                     channelId: projectChannel.channelId,
                     mode: projectChannel.mode,

@@ -4991,6 +4991,23 @@
         "met_code": {
             "message": "Grant เจอข้อผิดพลาดที่ไม่คาดคิด ทดสอบอีกครั้ง ถ้ายังไม่ได้ ดูบันทึกของเซิร์ฟเวอร์ (code {code})"
         },
+        "own_address": {
+            "set": {
+                "message": "โปรเจกต์ {project} เก็บ URL ของ webhook ของตัวเองไว้ในชื่อ {name}"
+            },
+            "wrong": {
+                "message": "ค่า {name} ที่โปรเจกต์ {project} เก็บไว้ไม่ใช่ URL ของ webhook ของ {service} ตั้งใหม่ที่หน้า Secrets ของโปรเจกต์นั้น"
+            },
+            "unread": {
+                "message": "อ่านค่าที่โปรเจกต์ {project} เก็บไว้ไม่ได้:"
+            }
+        },
+        "used_by": {
+            "hint": "ใช้โดย {channels}"
+        },
+        "used_by_more": {
+            "hint": "ใช้โดย {channels} และอีก {more} Channel"
+        },
         "secret_unopened": {
             "connection": {
                 "message": "Grant เปิด Secret {name} ของ Connection ไม่ได้"

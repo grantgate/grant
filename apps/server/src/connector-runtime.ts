@@ -17,9 +17,15 @@ import {
     type Logger,
     type SafeFetch
 } from '@grantgate/connector-sdk'
-import type { ConfigStore, ConnectionRow, ConnectionStore, ProjectSecretStore } from '@grantgate/db'
+import type {
+    ConfigStore,
+    ConnectionChannel,
+    ConnectionRow,
+    ConnectionStore,
+    ProjectSecretStore
+} from '@grantgate/db'
 import { type Joined, joined, said, type Words } from '@grantgate/words'
-import { keepsProjectSecrets } from './connection-form.ts'
+import { keepsProjectSecrets, projectKeepsAddress } from './connection-form.ts'
 import { errorFields, grantText, logFields, withCode } from './error-text.ts'
 import { projectSecretSlot } from './project-secret-vault.ts'
 import type { SecretVault } from './secret-vault.ts'
@@ -165,13 +171,11 @@ const unopened = (whose: 'connection' | 'project') =>
               hint: 'If it keeps happening, check the database and GRANT_MASTER_KEY. A single damaged value is fixed by setting it again on the connection’s page.'
           })
 
-export function connectorContext(
-    options: ConnectorRuntimeOptions,
-    connection: ReadConnection,
-    signal: AbortSignal,
-    /** The project whose own values are read before the connection's: only for the work of its run. */
-    projectId?: string
-): ConnectorContext {
+/**
+ * A connection's secrets and the values projects keep for it, opened as they are asked for, and only while the
+ * connection is as it was read.
+ */
+function secretsOf(options: ConnectorRuntimeOptions, connection: ReadConnection) {
     const opening = async <T>(
         name: string,
         whose: 'connection' | 'project',
@@ -268,14 +272,36 @@ export function connectorContext(
             : undefined
     }
 
-    const read = async (name: string) =>
-        (projectId === undefined ? undefined : await readOwn(projectId, name)) ?? (await readShared(name))
+    return { readOwn, readShared }
+}
+
+export function connectorContext(
+    options: ConnectorRuntimeOptions,
+    connection: ReadConnection,
+    signal: AbortSignal,
+    /**
+     * Whose own values are read before the connection's: of every name for the run of a project, and of the
+     * one `only` names for a card. No other work reads a project's value.
+     */
+    own?: { projectId: string; only?: string }
+): ConnectorContext {
+    const { readOwn, readShared } = secretsOf(options, connection)
+    /** The project whose own value of a name is asked for first, if any. */
+    const ownerOf = (name: string) =>
+        own && (own.only === undefined || own.only === name) ? own.projectId : undefined
+    const read = async (name: string) => {
+        const projectId = ownerOf(name)
+
+        return (
+            (projectId === undefined ? undefined : await readOwn(projectId, name)) ?? (await readShared(name))
+        )
+    }
 
     /** A name a send needs and nothing keeps. */
     const missing = (name: string) => {
         const unsent = { retryable: false, sentToProvider: 'no' as const }
 
-        if (projectId === undefined) {
+        if (ownerOf(name) === undefined) {
             const { message, hint, words } = said('failure.secret_not_set', {
                 params: { name },
                 message: `The connection has no secret ${name}.`,
@@ -338,7 +364,7 @@ export const runContext = (
     connection: ReadConnection,
     signal: AbortSignal,
     { projectId, manifest }: { projectId: string; manifest: ConnectorManifest }
-) => connectorContext(options, connection, signal, keepsProjectSecrets(manifest) ? projectId : undefined)
+) => connectorContext(options, connection, signal, keepsProjectSecrets(manifest) ? { projectId } : undefined)
 
 /** Whether the service of this kind sends events to a connection's `/hooks/{id}`. */
 export const takesHooks = (manifest: ConnectorManifest) =>
@@ -407,6 +433,131 @@ const cut = (text: string, max: number) => Array.from(text).slice(0, max).join('
 /** Channels read for one test: the connector is told when there are more, and says what it checked. */
 const CHANNELS_READ = 500
 
+/** Channels named in one check of a project's address; the rest are counted. */
+const CHANNELS_NAMED = 10
+
+/** A check of the address a project keeps, saying which of its channels post there. */
+function ownCheck(
+    id: string,
+    status: HealthCheck['status'],
+    channels: readonly string[],
+    messages: Parameters<typeof joined>[0],
+    hints: Parameters<typeof joined>[1] = []
+): HealthCheck {
+    const more = channels.length - CHANNELS_NAMED
+    const named = channels.slice(0, CHANNELS_NAMED)
+    const users =
+        more > 0
+            ? said('connection_check.used_by_more', {
+                  params: { channels: named, more },
+                  hint: `Used by ${named.join(', ')} and ${more} more.`
+              })
+            : said('connection_check.used_by', {
+                  params: { channels: named },
+                  hint: `Used by ${named.join(', ')}.`
+              })
+    const whole = joined(messages, [...hints, users])
+
+    // As one text, as a check has it: what names each sentence keeps the two apart.
+    return {
+        id,
+        status,
+        message: [whole.message, whole.hint].join(' '),
+        ...(whole.words && { words: whole.words })
+    }
+}
+
+/**
+ * The webhook channels whose project keeps the address of its own are judged here, by that value, as a card
+ * is sent to it; `left` are the others, for the connector to check by the connection's secrets. Said of each
+ * is the project and the name, never the value.
+ */
+async function checkOwnAddresses(
+    options: ConnectorRuntimeOptions,
+    manifest: ConnectorManifest,
+    connection: ReadConnection,
+    channels: readonly ConnectionChannel[]
+) {
+    const address = manifest.notifier?.webhookSecret
+    const left: ConnectionChannel[] = []
+    /** By project and name: what the value read as, or undefined where the project keeps none. */
+    const read = new Map<string, { value: string } | { error: ConnectorError } | undefined>()
+    const judged = new Map<string, { channel: ConnectionChannel; channels: string[] }>()
+    const { readOwn } = secretsOf(options, connection)
+
+    for (const channel of channels) {
+        const { projectId, projectSlug, channelId, mode, target } = channel
+
+        if (!address || mode !== 'webhook' || !projectKeepsAddress(manifest, target)) {
+            left.push(channel)
+            continue
+        }
+
+        const key = JSON.stringify([projectId, target])
+
+        if (!read.has(key)) {
+            try {
+                const value = await readOwn(projectId, target)
+                read.set(key, value === undefined ? undefined : { value })
+            } catch (error) {
+                // Opening and reading fail as a ConnectorError, in Grant's words; anything else is a bug.
+                if (!(error instanceof ConnectorError)) throw error
+                read.set(key, { error })
+            }
+        }
+
+        if (!read.get(key)) {
+            left.push(channel)
+            continue
+        }
+
+        const known = judged.get(key) ?? { channel, channels: [] }
+        known.channels.push(`${projectSlug}/${channelId}`)
+        judged.set(key, known)
+    }
+
+    const checks = [...judged].map(([key, { channel, channels }]) => {
+        const { projectSlug: project, target: name } = channel
+        const id = `webhook:${project}:${name}`
+        const found = read.get(key) as { value: string } | { error: ConnectorError }
+
+        if ('error' in found) {
+            const told = found.error.options
+            const lead = said('connection_check.own_address.unread', {
+                params: { project },
+                message: `The value the project ${project} keeps could not be read:`
+            })
+
+            return ownCheck(
+                id,
+                told.retryable ? 'warn' : 'fail',
+                channels,
+                [lead, { message: found.error.message, words: told.words }],
+                told.hint === undefined ? [] : [{ hint: told.hint, words: told.words }]
+            )
+        }
+
+        if (address?.isAddress(found.value)) {
+            const set = said('connection_check.own_address.set', {
+                params: { project, name },
+                message: `The project ${project} keeps its own webhook URL under ${name}.`
+            })
+
+            return ownCheck(id, 'ok', channels, [set])
+        }
+
+        const service = manifest.displayName
+        const wrong = said('connection_check.own_address.wrong', {
+            params: { project, name, service },
+            message: `The value the project ${project} keeps of ${name} is not a webhook URL of ${service}. Set it again on that project’s Secrets page.`
+        })
+
+        return ownCheck(id, 'fail', channels, [wrong])
+    })
+
+    return { checks, left }
+}
+
 /** Runs the connector's test, or undefined when it has none. A test that throws is a failed check. */
 export async function testConnection(
     options: ConnectorRuntimeOptions,
@@ -431,8 +582,13 @@ export async function testConnection(
                   connection.projectIds
               )
             : []
+    // With nothing to judge here, the connector's test starts at once.
+    const read = channels.slice(0, CHANNELS_READ)
+    const own = module.manifest.notifier?.webhookSecret
+        ? await checkOwnAddresses(options, module.manifest, connection, read)
+        : { checks: [], left: read }
     const uses = {
-        channels: channels.slice(0, CHANNELS_READ).map(({ projectSlug, channelId, mode, target }) => ({
+        channels: own.left.map(({ projectSlug, channelId, mode, target }) => ({
             mode: mode as ChannelMode,
             address: target,
             usedBy: `${projectSlug}/${channelId}`
@@ -471,6 +627,8 @@ export async function testConnection(
     if (signal?.aborted) {
         throw signal.reason
     }
+
+    checks = [...checks, ...own.checks]
 
     const failed = checks.find((check) => check.status === 'fail')
     const warned = checks.find((check) => check.status === 'warn')

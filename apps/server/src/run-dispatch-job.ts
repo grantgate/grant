@@ -284,7 +284,7 @@ export function runDispatchHandler({
                 const run = { projectId: project.id, manifest: module.manifest }
                 const ctx = runContext(runtime, connection, signal, run)
 
-                return module.create(watched(ctx, seen, runId)).executors?.[kind]
+                return module.create(watched(ctx, seen, { runId })).executors?.[kind]
             } catch (error) {
                 log.error({ runId, ...errorFields(error) }, 'a connector could not be started')
                 return undefined

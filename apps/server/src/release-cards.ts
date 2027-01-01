@@ -61,6 +61,7 @@ import {
     CARD_BUSY_RETRY_MS,
     CARD_LEASE_MS,
     CARD_STALE_MS,
+    type CardDeliveryOptions,
     type CardNotifier,
     type ChannelPace,
     cardDelivery,
@@ -88,7 +89,7 @@ export interface ReleaseCardOptions {
         Omit<CardMessageStore, 'listCardMessages'> &
         RunCardStore
     /** The connection's notifier, bound to it (11 §9); undefined when its connector posts no cards. */
-    notifierFor: (connection: ConnectionRow, signal: AbortSignal) => CardNotifier | undefined
+    notifierFor: CardDeliveryOptions['notifierFor']
     /** GRANT_BASE_URL. */
     baseUrl: string
     /** Set only where a run that is started is also sent: without it no card has a button to press. */
@@ -397,6 +398,7 @@ export function releaseCardHandler(options: ReleaseCardOptions): JobHandler {
         })
         const { edit } = cardSender({
             scope,
+            projectId: found.facts.project.id,
             channel,
             card,
             leased,
@@ -628,6 +630,7 @@ export function releaseCardHandler(options: ReleaseCardOptions): JobHandler {
 
         const { post, edit } = cardSender({
             scope,
+            projectId: context.project.id,
             channel,
             card,
             leased,

@@ -9,11 +9,12 @@ import { join } from 'node:path'
 import { createApiTokens, SESSION } from '@grantgate/auth'
 import { createTestContext, fakeGitHub, fakeGoogleChat, linkIn } from '@grantgate/connector-sdk/testing'
 import { RELEASE_CARD_JOB, RUN_CARD_JOB, uuidv7Generator } from '@grantgate/core'
-import { type ConnectionRow, openSqlite } from '@grantgate/db'
+import { openSqlite } from '@grantgate/db'
 import { expect } from 'vitest'
 import { createApp } from './app.ts'
 import { fakeAuth, type Person } from './auth.fixtures.ts'
-import { type ConnectorRuntimeOptions, connectorContext, memoryKv } from './connector-runtime.ts'
+import { cardNotifiers } from './card-notifier.ts'
+import { type ConnectorRuntimeOptions, memoryKv } from './connector-runtime.ts'
 import { MODULES } from './connectors.ts'
 import { createJobRunner } from './jobs.ts'
 import { LEGACY_SECRET_NAME } from './legacy-release-routes.ts'
@@ -414,13 +415,7 @@ export async function startServer({
     async function postCards() {
         const cards = {
             store,
-            notifierFor: (connection: ConnectionRow, signal: AbortSignal) => {
-                const module = MODULES.get(connection.kind)
-                const notifier = module?.create(connectorContext(runtime, connection, signal)).notifier
-                const manifest = module?.manifest.notifier
-
-                return notifier && manifest ? { notifier, manifest } : undefined
-            },
+            notifierFor: cardNotifiers(runtime, MODULES),
             baseUrl: BASE,
             runActions,
             clock,

@@ -116,13 +116,16 @@ function remember(seen: Watch, value: unknown, depth = 0) {
     }
 }
 
-/** The connector's context for one run: what it reads is remembered, and its log lines say which run. */
-export function watched(ctx: ConnectorContext, seen: Watch, runId: string): ConnectorContext {
+/**
+ * The connector's context for one piece of work, such as a run: what it reads is remembered, and its log lines
+ * say what they are of.
+ */
+export function watched(ctx: ConnectorContext, seen: Watch, of: { runId?: string }): ConnectorContext {
     const line = (level: keyof ConnectorContext['log']) => (message: string, fields?: object) => {
         try {
             if (seen.quoted([message, fields]))
-                ctx.log[level]('A connector log line is withheld: it may quote a credential.', { runId })
-            else ctx.log[level](message, { ...fields, runId })
+                ctx.log[level]('A connector log line is withheld: it may quote a credential.', of)
+            else ctx.log[level](message, { ...fields, ...of })
         } catch {
             // The log itself failed. A line never costs the connector the call it is making.
         }
@@ -217,6 +220,28 @@ export function failureOf(error: unknown, signal: AbortSignal, seen: Watch) {
     return again === retryable && sentToProvider === error.options.sentToProvider
         ? error
         : error.amended({ sentToProvider, retryable: again })
+}
+
+/**
+ * A card's failure without what quotes a credential. Whether it may be tried again, and when, stays, and so
+ * does what else says whether the message may be there.
+ */
+export function cardFailure(error: unknown, seen: Watch) {
+    // Nothing is read from anything else.
+    if (!(error instanceof ConnectorError)) return error
+
+    const { providerMessage, ...options } = error.options
+    const told = seen.quoted([error.code, error.message, options.hint, options.words])
+
+    if (!told && (providerMessage === undefined || !seen.quoted(providerMessage))) return error
+    if (!told) return new ConnectorError(error.code, error.message, options, error.cause)
+
+    const { hint: _, hintLooksFirst: __, words: ___, ...judged } = options
+
+    return new ConnectorError(seen.quoted(error.code) ? 'unknown' : error.code, WITHHELD, {
+        ...judged,
+        words: said('failure.withheld_message', { message: WITHHELD }).words
+    })
 }
 
 /** Cuts what a provider answered down to what may be stored, noting the name of what it leaves out. */

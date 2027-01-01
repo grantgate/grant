@@ -38,6 +38,9 @@ const invalid = (message: string, hint: string) =>
 const WEBHOOK =
     /^https:\/\/chat\.googleapis\.com\/v1\/(spaces\/[A-Za-z0-9_-]+)\/messages\?(?=.*\bkey=)(?=.*\btoken=)[^#\s]*$/
 
+/** Whether a secret's text is one, as it is read: with the spaces around it left off. */
+export const isWebhookUrl = (text: string) => WEBHOOK.test(text.trim())
+
 /** Spaces whose membership one test asks about at once. */
 const CHECKS_AT_ONCE = 5
 /** No space is asked about later than this into a test: what is under way keeps the rest of its time. */
@@ -348,7 +351,7 @@ export function googleChatNotifier(
                     try {
                         const url = await ctx.secrets.getOptional(target.address)
 
-                        return url && WEBHOOK.test(url.trim())
+                        return url && isWebhookUrl(url)
                             ? {
                                   id,
                                   status: 'ok',

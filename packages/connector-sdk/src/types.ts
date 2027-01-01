@@ -601,6 +601,15 @@ export interface NotifierManifest {
     supportsEphemeral: boolean
     /** `intent`: `g1:{intentId}` backed by `button_intent` (D-11.7). */
     buttonEncoding: 'payload' | 'intent'
+    /**
+     * Its webhook channels read a secret, under the name each channel gives, as the address they post to: a
+     * project may then keep that address as a value of its own. What the notifier reads under that name may
+     * so be one project's: it is not to be kept in `ctx.kv`, which every project shares.
+     */
+    webhookSecret?: {
+        /** Whether a text is such an address on this platform: the rule the notifier posts by. */
+        isAddress(text: string): boolean
+    }
 }
 
 /**

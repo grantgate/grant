@@ -565,6 +565,7 @@ export function runCardHandler(options: RunCardOptions): JobHandler {
         })
         const { post, edit } = cardSender({
             scope: { orgId },
+            projectId: facts.project.id,
             channel,
             card,
             leased,

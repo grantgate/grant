@@ -756,6 +756,25 @@ describe('post and update', () => {
 })
 
 describe('webhook mode', () => {
+    it('says by the rule it posts by what a webhook URL is', async () => {
+        const chat = await fakeGoogleChat({ hookUrl: HOOK, now: createTestClock().now })
+        const isAddress = googleChat.manifest.notifier?.webhookSecret?.isAddress
+        const url = chat.webhookUrl('spaces/WEBH')
+
+        expect(isAddress?.(url)).toBe(true)
+        expect(isAddress?.(`  ${url}\n`)).toBe(true)
+        for (const other of [
+            '',
+            'spaces/WEBH',
+            url.replace('https:', 'http:'),
+            url.replace('chat.googleapis.com', 'chat.googleapis.com.example.com'),
+            url.replace(/&token=.*/, ''),
+            `${url}#part`
+        ]) {
+            expect(isAddress?.(other)).toBe(false)
+        }
+    })
+
     it('posts through the incoming webhook without a token, with buttons as signed links', async () => {
         const clock = createTestClock()
         const chat = await fakeGoogleChat({ hookUrl: HOOK, now: clock.now })

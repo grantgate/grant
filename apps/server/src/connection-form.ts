@@ -3,6 +3,7 @@
 // settings it has, of the type it says, and the secrets it keeps. Empty settings are left out, as a form
 // left blank means; anything else that does not fit is refused with what to change.
 
+import { VAR_NAME } from '@grantgate/config-model'
 import type { ConnectionField, ConnectionManifest, ConnectorManifest } from '@grantgate/connector-sdk'
 import { type Joined, said, type Words } from '@grantgate/words'
 import { UNSTORABLE } from './unstorable.ts'
@@ -290,6 +291,16 @@ export const keepsProjectSecrets = (manifest: ConnectorManifest) =>
             manifest.connection.fields.some((field) => field.sendsSecrets?.includes('*')) &&
             manifest.executors?.some((executor) => executor.mapping.secretsAllowed === 'headers_auth')
     )
+
+/**
+ * Whether a project may keep its own value of `name` as the address its webhook channels post to: the
+ * connector says its channels read one, and declares no secret of its own under that name, which a project's
+ * value would stand in for (a key signed with, say).
+ */
+export const projectKeepsAddress = (manifest: ConnectorManifest, name: string) =>
+    Boolean(manifest.notifier?.webhookSecret && manifest.connection?.otherSecrets) &&
+    VAR_NAME.test(name) &&
+    !manifest.connection?.secrets.some((secret) => secret.name === name)
 
 /**
  * Secrets that must be typed again because an address their credentials are sent to changes (a GitHub App
