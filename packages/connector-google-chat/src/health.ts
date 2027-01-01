@@ -7,7 +7,8 @@ import {
     type ConnectionUses,
     type ConnectorContext,
     checkFailure,
-    type HealthCheck
+    type HealthCheck,
+    said
 } from '@grantgate/connector-sdk'
 import { CHAT_API, type ChatClient, jsonObject, SPACE } from './client.ts'
 import type { GoogleChatConfig } from './config.ts'
@@ -64,10 +65,33 @@ export function withChannels(checks: readonly HealthCheck[], targets: readonly T
     return checks.map((check) => {
         const channels = used.get(check.id)
 
-        return channels
-            ? { ...check, message: `${check.message} Used by ${listed(channels, CHANNELS_NAMED)}.` }
-            : check
+        return channels ? withUsers(check, channels) : check
     })
+}
+
+/** A check with the channels that send to its target said after everything else of it. */
+function withUsers(check: HealthCheck, channels: readonly string[]): HealthCheck {
+    const more = channels.length - CHANNELS_NAMED
+    const params = { channels: channels.slice(0, CHANNELS_NAMED), ...(more > 0 && { more }) }
+    // The registry has both, with what is passed here.
+    const users = said(
+        (more > 0 ? 'google_chat.used_by_more' : 'google_chat.used_by') as 'google_chat.used_by',
+        {
+            params: params as never,
+            hint: `Used by ${listed(channels, CHANNELS_NAMED)}.`
+        }
+    )
+    const message = `${check.message} ${users.hint}`
+    // Without names for the check's own sentences there is nothing to add this one to.
+    if (!check.words) return { ...check, message }
+
+    const own = 'id' in check.words ? { message: [check.words] } : check.words
+
+    return {
+        ...check,
+        message,
+        words: { message: own.message ?? [], hint: [...(own.hint ?? []), users.words] }
+    }
 }
 
 /**

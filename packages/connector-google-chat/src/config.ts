@@ -3,7 +3,7 @@
 // agent and plain Chat app events signed for the Chat system account, so the signer also tells which
 // registration the app has.
 
-import { ConnectorError } from '@grantgate/connector-sdk'
+import { ConnectorError, said, type Words } from '@grantgate/connector-sdk'
 
 export type Registration = 'addon' | 'chat_app'
 
@@ -26,8 +26,8 @@ export interface GoogleChatConfig {
 export const CHAT_SYSTEM_SIGNER = 'chat@system.gserviceaccount.com'
 const ADDON_SIGNER = /^service-\d+@gcp-sa-gsuiteaddons\.iam\.gserviceaccount\.com$/
 
-const invalid = (message: string, hint: string) =>
-    new ConnectorError('invalid_request', message, { retryable: false, sentToProvider: 'no', hint })
+const invalid = ({ message, hint, words }: { message: string; hint: string; words: Words }) =>
+    new ConnectorError('invalid_request', message, { retryable: false, sentToProvider: 'no', hint, words })
 
 /** The registration a signer belongs to, or undefined for an address that signs neither. */
 export function detectRegistration(signer: string): Registration | undefined {
@@ -44,8 +44,10 @@ export function parseConfig(config: unknown, hookUrl: string): GoogleChatConfig 
 
     if (given !== undefined && given !== 'addon' && given !== 'chat_app') {
         throw invalid(
-            'The Google Chat connection’s registration must be addon or chat_app.',
-            'Leave it empty to detect it from the signer.'
+            said('google_chat.registration', {
+                message: 'The Google Chat connection’s registration must be addon or chat_app.',
+                hint: 'Leave it empty to detect it from the signer.'
+            })
         )
     }
 
@@ -58,8 +60,10 @@ export function parseConfig(config: unknown, hookUrl: string): GoogleChatConfig 
 
     if (!signer) {
         throw invalid(
-            'The Google Chat connection has no signer.',
-            'Copy the Service Account Email from the Chat API configuration page: service-<project number>@gcp-sa-gsuiteaddons.iam.gserviceaccount.com.'
+            said('google_chat.no_signer', {
+                message: 'The Google Chat connection has no signer.',
+                hint: 'Copy the Service Account Email from the Chat API configuration page: service-<project number>@gcp-sa-gsuiteaddons.iam.gserviceaccount.com.'
+            })
         )
     }
 
@@ -70,8 +74,11 @@ export function parseConfig(config: unknown, hookUrl: string): GoogleChatConfig 
     // always decides, and a setting that says otherwise is refused (D-11.26).
     if (given !== undefined && detected !== undefined && given !== detected) {
         throw invalid(
-            `${signer} signs ${detected === 'addon' ? 'Workspace add-on' : 'Chat app'} requests, but the registration says ${given}.`,
-            'Clear the registration to detect it from the signer, or use the signer from the Chat API configuration page.'
+            said('google_chat.signer_of_another', {
+                params: { signer, detected, given },
+                message: `${signer} signs ${detected === 'addon' ? 'Workspace add-on' : 'Chat app'} requests, but the registration says ${given}.`,
+                hint: 'Clear the registration to detect it from the signer, or use the signer from the Chat API configuration page.'
+            })
         )
     }
 
@@ -79,8 +86,11 @@ export function parseConfig(config: unknown, hookUrl: string): GoogleChatConfig 
 
     if (!registration) {
         throw invalid(
-            `${signer} does not sign Google Chat requests.`,
-            'Use the Service Account Email from the Chat API configuration page, or chat@system.gserviceaccount.com for a Chat app that is not an add-on.'
+            said('google_chat.not_a_signer', {
+                params: { signer },
+                message: `${signer} does not sign Google Chat requests.`,
+                hint: 'Use the Service Account Email from the Chat API configuration page, or chat@system.gserviceaccount.com for a Chat app that is not an add-on.'
+            })
         )
     }
 
@@ -93,8 +103,11 @@ export function parseConfig(config: unknown, hookUrl: string): GoogleChatConfig 
         (audiences.length === 0 || audiences.some((aud) => !/^\d+$/.test(aud)))
     ) {
         throw invalid(
-            'A Chat app connection needs its Cloud project number as the audience, and only that.',
-            'In the Chat API configuration, set Authentication Audience to Project Number, and enter the project number here.'
+            said('google_chat.audience_number', {
+                message:
+                    'A Chat app connection needs its Cloud project number as the audience, and only that.',
+                hint: 'In the Chat API configuration, set Authentication Audience to Project Number, and enter the project number here.'
+            })
         )
     }
 
@@ -114,8 +127,11 @@ function list(value: unknown, name: string): string[] {
 
     if (!Array.isArray(value) || value.some((item) => typeof item !== 'string' || item.trim() === '')) {
         throw invalid(
-            `The Google Chat connection's ${name} must be a list of values.`,
-            `Enter each value of ${name} on its own, such as ["123456789012"].`
+            said('google_chat.list_setting', {
+                params: { name },
+                message: `The Google Chat connection's ${name} must be a list of values.`,
+                hint: `Enter each value of ${name} on its own, such as ["123456789012"].`
+            })
         )
     }
 

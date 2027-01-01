@@ -4626,5 +4626,143 @@
                 "message": "{host} ตอบ HTTP {status} แต่ละ Action ส่งข้อมูลยืนยันตัวของตัวเอง การทดสอบนี้จึงไม่ได้ตรวจ"
             }
         }
+    },
+    "google_chat": {
+        "key_of_another": {
+            "message": "key ของ service account เป็นของ {key} แต่ Connection ระบุ {connection}",
+            "hint": "ล้างอีเมล client ใน Connection หรือวาง key ของบัญชีที่ระบุไว้"
+        },
+        "no_account": {
+            "message": "Connection ของ Google Chat ไม่ได้บอกว่า service account ใดเป็นผู้โพสต์",
+            "hint": "วาง key แบบ JSON ของ service account ซึ่งมีอีเมลอยู่แล้ว หรือตั้งอีเมล client ใน Connection"
+        },
+        "sign_in_limited": {
+            "message": "Google กำลังจำกัดการเข้าสู่ระบบ (HTTP {status}) {email} จึงเข้าสู่ระบบไม่ได้",
+            "hint": "เก็บ key ไว้ตามเดิม เรื่องนี้ไม่เกี่ยวกับ key เมื่อพ้นไปแล้วจะเข้าสู่ระบบได้อีก"
+        },
+        "sign_in_unavailable": {
+            "message": "Google ใช้งานไม่ได้อยู่ (HTTP {status}) {email} จึงเข้าสู่ระบบไม่ได้",
+            "hint": "เก็บ key ไว้ตามเดิม เรื่องนี้ไม่เกี่ยวกับ key เมื่อพ้นไปแล้วจะเข้าสู่ระบบได้อีก"
+        },
+        "sign_in_clock": {
+            "message": "Google ไม่ยอมให้ {email} เข้าสู่ระบบ",
+            "hint": "ตรวจนาฬิกาของเซิร์ฟเวอร์ Grant (NTP) Google ไม่ยอมให้เข้าสู่ระบบจากนาฬิกาที่คลาดเกินหนึ่งนาที"
+        },
+        "sign_in_refused": {
+            "message": "Google ไม่ยอมให้ {email} เข้าสู่ระบบ",
+            "hint": "สร้าง key แบบ JSON ใหม่ของ service account ที่ Google Cloud > IAM > Service accounts แล้ววางใน Grant"
+        },
+        "no_access_token": {
+            "message": "Google ตอบการเข้าสู่ระบบโดยไม่มี access token",
+            "hint": "ตรวจว่ามี proxy ระหว่าง Grant กับ oauth2.googleapis.com ที่แก้คำตอบหรือไม่"
+        },
+        "sign_in_failed": {
+            "message": "เข้าสู่ระบบของ Google ไม่สำเร็จโดยไม่คาดคิด",
+            "hint": "ถ้ายังเกิดซ้ำ ตรวจว่า key ของ service account ครบ และ Grant ไปถึง oauth2.googleapis.com ได้"
+        },
+        "limiting": {
+            "message": "Google Chat กำลังจำกัดคำขอ"
+        },
+        "failed": {
+            "message": "{operation} ของ Google Chat ไม่สำเร็จ ผู้ให้บริการตอบ HTTP {status}"
+        },
+        "webhook_refused": {
+            "message": "Google Chat ไม่รับ incoming webhook ของ {what} อาจถูกลบหรือ token ถูกเพิกถอนแล้ว",
+            "hint": "สร้าง webhook ใหม่ที่ Apps & integrations > Webhooks ของ space แล้วบันทึก URL ใน Secret"
+        },
+        "no_app": {
+            "message": "Cloud project ของ service account ยังไม่ได้ตั้งค่า Google Chat app",
+            "hint": "ที่ Google Cloud > APIs & Services > Google Chat API > Configuration ให้ตั้งค่า app ใน project เดียวกับ service account"
+        },
+        "api_disabled": {
+            "message": "Cloud project ของ service account ยังไม่ได้เปิด Google Chat API",
+            "hint": "เปิดที่ Google Cloud > APIs & Services > Library > Google Chat API แล้วลองอีกครั้ง"
+        },
+        "limiting_for": {
+            "message": "Google Chat กำลังจำกัดคำขอของ {what}",
+            "hint": "Chat รับได้ประมาณหนึ่งข้อความต่อวินาทีต่อ space"
+        },
+        "invalid_message": {
+            "message": "Google Chat ไม่รับข้อความถึง {what} เพราะไม่ถูกต้อง",
+            "hint": "ตรวจการ์ดใน Card Designer ถ้าไม่มีคำเตือน ให้รายงานพร้อมเหตุการณ์ของการ์ด"
+        },
+        "invalid_request": {
+            "message": "Google Chat ไม่รับคำขอของ {what} เพราะไม่ถูกต้อง",
+            "hint": "ตรวจชื่อ space มีรูปแบบ spaces/AAAA และผู้ใช้มีรูปแบบ users/123"
+        },
+        "limiting_list": {
+            "message": "Google Chat กำลังจำกัดคำขอดูรายการ space ที่ app อยู่",
+            "hint": "Chat รับได้ประมาณหนึ่งข้อความต่อวินาทีต่อ space"
+        },
+        "invalid_list_request": {
+            "message": "Google Chat ไม่รับคำขอดูรายการ space ที่ app อยู่ เพราะไม่ถูกต้อง",
+            "hint": "ตรวจชื่อ space มีรูปแบบ spaces/AAAA และผู้ใช้มีรูปแบบ users/123"
+        },
+        "list_not_found": {
+            "message": "ไม่พบรายการ space ที่ app อยู่ ใน Google Chat",
+            "hint": "ตรวจชื่อ space ของ Channel เช่น spaces/AAAA และตรวจว่า space ยังอยู่"
+        },
+        "token_not_accepted": {
+            "message": "Google Chat ไม่รับ access token ของ Grant แม้เข้าสู่ระบบใหม่แล้ว",
+            "hint": "ตรวจว่าเปิด Google Chat API ใน Cloud project ของ service account แล้ว หรือสร้าง key ใหม่ของ service account"
+        },
+        "may_not_list": {
+            "message": "Google Chat ไม่ยอมให้ app ดูรายการ space ของตัวเอง",
+            "hint": "ตรวจว่าเปิด Google Chat API และตั้งค่า app ใน Cloud project ของ service account แล้ว app ไม่ต้องใช้ scope เพิ่ม"
+        },
+        "not_its_message": {
+            "message": "Grant แก้ {what} ไม่ได้ เพราะ app แก้ได้เฉพาะข้อความที่โพสต์เอง",
+            "hint": "การ์ดถูกโพสต์ด้วยวิธีอื่น Grant จะโพสต์อันใหม่แทน"
+        },
+        "no_direct_message": {
+            "message": "Grant หาข้อความส่วนตัวกับ {what} ไม่ได้",
+            "hint": "ตรวจว่าผู้ใช้อยู่ใน Google Workspace เดียวกับ app และใช้ app ได้ (การมองเห็น app ในการตั้งค่า Chat API)"
+        },
+        "not_member": {
+            "message": "Grant app เข้าถึง {what} ไม่ได้ เพราะไม่ได้เป็นสมาชิก",
+            "hint": "เปิด space ใน Google Chat เลือก Apps & integrations แล้วเพิ่ม app"
+        },
+        "user_not_found": {
+            "message": "ไม่พบ {what} ใน Google Chat",
+            "hint": "ผู้ใช้อาจออกจากองค์กรแล้ว ให้ผูกบัญชี Grant กับตัวตนปัจจุบันของผู้ใช้ใน Chat"
+        },
+        "message_gone": {
+            "message": "ไม่พบ {what} ใน Google Chat อาจถูกลบแล้ว",
+            "hint": "Grant จะโพสต์การ์ดใหม่เป็นข้อความใหม่"
+        },
+        "space_not_found": {
+            "message": "ไม่พบ {what} ใน Google Chat",
+            "hint": "ตรวจชื่อ space ของ Channel เช่น spaces/AAAA และตรวจว่า space ยังอยู่"
+        },
+        "registration": {
+            "message": "registration ของ Connection Google Chat ต้องเป็น addon หรือ chat_app",
+            "hint": "เว้นว่างไว้ให้ดูจาก Signer"
+        },
+        "no_signer": {
+            "message": "Connection ของ Google Chat ไม่มี Signer",
+            "hint": "คัดลอก Service Account Email จากหน้าตั้งค่า Chat API รูปแบบ service-<project number>@gcp-sa-gsuiteaddons.iam.gserviceaccount.com"
+        },
+        "signer_of_another": {
+            "message": "{signer} ลงลายเซ็นคำขอของ {detected, select, addon {Workspace add-on} other {Chat app}} แต่ registration ระบุ {given}",
+            "hint": "ล้าง registration ให้ดูจาก Signer หรือใช้ Signer จากหน้าตั้งค่า Chat API"
+        },
+        "not_a_signer": {
+            "message": "{signer} ไม่ใช่ผู้ลงลายเซ็นคำขอของ Google Chat",
+            "hint": "ใช้ Service Account Email จากหน้าตั้งค่า Chat API หรือ chat@system.gserviceaccount.com สำหรับ Chat app ที่ไม่ใช่ add-on"
+        },
+        "audience_number": {
+            "message": "Connection แบบ Chat app ต้องใช้หมายเลข Cloud project เป็น audience และใช้ค่านี้เท่านั้น",
+            "hint": "ในการตั้งค่า Chat API ตั้ง Authentication Audience เป็น Project Number แล้วใส่หมายเลข project ที่นี่"
+        },
+        "list_setting": {
+            "message": "{name} ของ Connection Google Chat ต้องเป็นรายการค่า",
+            "hint": "ใส่ค่าของ {name} ทีละค่า เช่น [\"123456789012\"]"
+        },
+        "used_by": {
+            "hint": "ใช้โดย {channels}"
+        },
+        "used_by_more": {
+            "hint": "ใช้โดย {channels} และอีก {more} Channel"
+        }
     }
 }
