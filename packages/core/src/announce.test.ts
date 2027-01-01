@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Release ingest (.plan/09 §7.1) and re-announce semantics (.plan/10 §14), against an in-memory repository.
 
+import { untold } from '@grantgate/words/testing'
 import { describe, expect, it } from 'vitest'
 import {
     type AnnounceInput,
@@ -323,7 +324,8 @@ describe('a first announce', () => {
             message: [
                 { id: 'release.unusable_part', params: { part: 'tag', type: 'mobile' } },
                 { id: 'EXP-130.regex_reason', params: { pattern: 'mobile-(', reason: 'missing closing )' } }
-            ]
+            ],
+            hint: [{ id: 'release.invalid_pattern_fix' }]
         })
         // The details are as they were: what names the sentences is beside the message only.
         expect(result.error.details).toEqual({
@@ -418,7 +420,27 @@ describe('a first announce', () => {
         })
         const result = await setup().announce({ releaseTypes: [type], source })
 
-        expect(result).toMatchObject({ ok: false, error: { code: 'release.source_not_accepted', hint } })
+        if (result.ok) throw new Error('The announcement was taken.')
+        expect(result.error).toMatchObject({ code: 'release.source_not_accepted', hint })
+        const person = source.kind === 'api' || source.kind === 'manual'
+        expect(untold(result.error)).toEqual(person ? [] : ['no words'])
+    })
+
+    it('names the one type whose source to narrow, and what it names there', async () => {
+        const type = releaseType('mobile', {
+            detection: { sources: [{ kind: 'api', conclusion: ['success'], source: 'web' }] }
+        })
+        const result = await setup().announce({ releaseTypes: [type] })
+
+        if (result.ok) throw new Error('The announcement was taken.')
+        expect(result.error.words).toMatchObject({
+            hint: [
+                {
+                    id: 'release.source_hint.narrowed',
+                    params: { fields: ['source'], type: 'mobile', sender: 'api' }
+                }
+            ]
+        })
     })
 
     it('offers a choice where several types have a source of its kind that names something', async () => {
@@ -429,11 +451,18 @@ describe('a first announce', () => {
             releaseTypes: [narrowed('mobile', { source: 'app' }), narrowed('web', { workflow: 'build.yml' })]
         })
 
-        expect(result).toMatchObject({
-            ok: false,
-            error: {
-                hint: 'From the `api` source of the release type meant to take it, remove what it names: `source` from mobile, or `workflow` from web. Then publish: an announcement names no repository or workflow.'
-            }
+        if (result.ok) throw new Error('The announcement was taken.')
+        expect(result.error.hint).toBe(
+            'From the `api` source of the release type meant to take it, remove what it names: `source` from mobile, or `workflow` from web. Then publish: an announcement names no repository or workflow.'
+        )
+        expect(untold(result.error)).toEqual([])
+        expect(result.error.words).toMatchObject({
+            hint: [
+                { id: 'release.source_hint.choose', params: { sender: 'api' } },
+                { id: 'release.source_hint.choice', params: { fields: ['source'], type: 'mobile' } },
+                { id: 'release.source_hint.choice', params: { fields: ['workflow'], type: 'web' } },
+                { id: 'release.source_hint.publish', params: { sender: 'api' } }
+            ]
         })
     })
 
@@ -1657,10 +1686,18 @@ describe('races', () => {
         })
 
         s.releases.loseNextUpdates(MAX_ANNOUNCE_ATTEMPTS)
-        expect(await s.announce({ commitSha: '1234abcdef' })).toMatchObject({
-            ok: false,
-            error: { code: 'release.contended', status: 503, hint: expect.stringContaining('Retry') }
+        const lost = await s.announce({ commitSha: '1234abcdef' })
+        if (lost.ok) throw new Error('The announcement was taken.')
+        expect(lost.error).toMatchObject({
+            code: 'release.contended',
+            status: 503,
+            hint: expect.stringContaining('Retry'),
+            words: {
+                message: [{ id: 'release.contended', params: { tag: 'mobile-v1.4.2' } }],
+                hint: [{ id: 'release.contended_fix' }]
+            }
         })
+        expect(untold(lost.error)).toEqual([])
     })
 })
 
@@ -1969,5 +2006,227 @@ describe('the changes and build link of a release', () => {
             error: { code: 'release.invalid_url', message: expect.stringContaining('build') }
         })
         expect(s.releases.releases).toEqual([])
+    })
+})
+
+describe('what names a refusal, so that a page can say it', () => {
+    type Sent = Partial<AnnounceInput>
+    const manual = (also: object = {}) =>
+        releaseType('mobile', {
+            detection: { sources: [{ kind: 'manual', conclusion: ['success'] }] },
+            ...also
+        })
+    const byHand = { source: { kind: 'manual' as const }, actor: 'user:u1', releaseTypes: [manual()] }
+
+    async function refusal(sent: Sent, before?: Sent, then?: (release: ReleaseRecord) => void) {
+        const s = setup()
+        if (before) await s.announce(before)
+        then?.(s.stored())
+        const result = await s.announce(sent)
+        if (result.ok) throw new Error('The announcement was taken.')
+
+        return result.error
+    }
+    const ids = (parts: unknown) => (parts as Array<{ id?: string }> | undefined)?.map(({ id }) => id)
+
+    it.each<[string, Sent, string, string]>([
+        [
+            'a tag too long',
+            { tag: `mobile-v${'1'.repeat(300)}` },
+            'release.invalid_tag.long',
+            'release.invalid_tag.send'
+        ],
+        [
+            'a tag with a space',
+            { tag: 'mobile-v1 ' },
+            'release.invalid_tag.spaces',
+            'release.invalid_tag.send'
+        ],
+        [
+            'a tag with NUL',
+            { tag: 'mobile-v1\u0000' },
+            'release.invalid_tag.unsafe',
+            'release.invalid_tag.send'
+        ],
+        ['a type the project lacks', { typeId: 'web' }, 'release.unknown_type', 'release.unknown_type_fix'],
+        [
+            'a sender no type takes',
+            { source: { kind: 'manual' } },
+            'release.source_not_accepted.any',
+            'release.source_hint.offered'
+        ],
+        [
+            'a sender the named type does not take',
+            { source: { kind: 'manual' }, typeId: 'mobile' },
+            'release.source_not_accepted.type',
+            'release.source_hint.offered'
+        ],
+        [
+            'a sender where no type has a source to offer',
+            { releaseTypes: [releaseType('mobile', { detection: { sources: [] } })] },
+            'release.source_not_accepted.any',
+            'release.source_hint.add'
+        ],
+        [
+            'a tag no type takes',
+            { tag: 'desktop-v1.0.0' },
+            'release.no_matching_type.any',
+            'release.no_matching_type.expected'
+        ],
+        [
+            'a tag the named type does not take',
+            { tag: 'desktop-v1.0.0', typeId: 'mobile' },
+            'release.no_matching_type.type',
+            'release.no_matching_type.expected'
+        ],
+        [
+            'a branch the type does not take',
+            { ref: 'refs/heads/dev', releaseTypes: [releaseType('mobile', { branches: ['main'] })] },
+            'release.branch_not_allowed',
+            'release.branch_not_allowed_fix'
+        ],
+        [
+            'a tag with no version',
+            { tag: 'mobile-vnext' },
+            'release.version_unreadable',
+            'release.version_unreadable_fix'
+        ],
+        [
+            'a tag two types take',
+            { releaseTypes: [mobile, releaseType('other', { pattern: 'mobile-v*' })] },
+            'release.ambiguous_type',
+            'release.ambiguous_type_fix'
+        ],
+        ['a long ref', { ref: 'x'.repeat(300) }, 'release.invalid_ref', 'release.invalid_ref_fix'],
+        ['a commit', { commitSha: 'not-a-sha' }, 'release.invalid_commit', 'release.invalid_commit_fix'],
+        ['a link', { url: 'http://ci.example.com/1' }, 'release.invalid_url', 'release.invalid_url_fix'],
+        [
+            'a field value',
+            { payload: { fields: { artifact: { a: 1 } } } },
+            'release.field_invalid.text',
+            'release.invalid_fields_fix'
+        ],
+        [
+            'a missing field',
+            { ...byHand, payload: {} },
+            'release.missing_fields',
+            'release.missing_fields_fill'
+        ]
+    ])('names %s', async (_, sent, message, hint) => {
+        const fields = { releaseTypes: [manual({ fields: [artifact] })] }
+        const error = await refusal(
+            _ === 'a missing field' ? { ...sent, ...fields } : { releaseTypes: [mobile], ...sent }
+        )
+        const words = error.words as { message?: unknown; hint?: unknown }
+
+        expect(ids(words.message)).toEqual([message])
+        expect(ids(words.hint)).toEqual([hint])
+        expect(untold(error)).toEqual([])
+    })
+
+    it('says which sender is to correct a field', async () => {
+        const wrong = { payload: { fields: { artifact: { a: 1 } } } }
+        const announced = await refusal(wrong)
+        const created = await refusal({
+            ...byHand,
+            ...wrong,
+            releaseTypes: [manual({ fields: [artifact] })]
+        })
+
+        expect(announced.words).toMatchObject({ hint: [{ params: { by: 'announce' } }] })
+        expect(created.words).toMatchObject({ hint: [{ params: { by: 'hand' } }] })
+    })
+
+    it('leaves what a build log reads of a missing field as it is', async () => {
+        const error = await refusal({ payload: {} })
+
+        expect(error.hint).toContain('--field artifact=')
+        // With no hint words, a page shows the English and marks it as English.
+        expect(error.words).toEqual({
+            message: [{ id: 'release.missing_fields', params: { fields: ['artifact'] } }]
+        })
+    })
+
+    it('names a release that is already there, withdrawn or closed to another build', async () => {
+        const types = [manual({ fields: [] })]
+        const hand = { ...byHand, releaseTypes: types, payload: {} }
+        const byPerson = await refusal({ ...hand, commitSha: 'b'.repeat(40) }, hand)
+        const byCi = await refusal(
+            { ...hand, commitSha: 'b'.repeat(40) },
+            { releaseTypes: [{ ...mobile, fields: [] }], payload: {} }
+        )
+        const withdrawn = await refusal({}, {}, (release) => {
+            release.status = 'withdrawn'
+        })
+        const closed = await refusal(
+            { releaseTypes: [lifecycle({ reannounce: 'reject' })], commitSha: 'abcdef1234' },
+            {}
+        )
+
+        for (const [error, message, hint] of [
+            [byPerson, 'release.exists', 'release.exists_by_hand'],
+            [byCi, 'release.exists', 'release.exists_announced'],
+            [withdrawn, 'release.withdrawn', 'release.withdrawn_fix'],
+            [closed, 'release.reannounce_rejected', 'release.reannounce_rejected_fix']
+        ] as const) {
+            const words = error.words as { message?: unknown; hint?: unknown }
+            expect(ids(words.message)).toEqual([message])
+            expect(ids(words.hint)).toEqual([hint])
+            expect(untold(error)).toEqual([])
+        }
+    })
+
+    it('names why a result is set aside', async () => {
+        const both = {
+            ...mobile,
+            detection: {
+                sources: [
+                    { kind: 'api', conclusion: ['success', 'failure'] },
+                    { kind: 'ci_run', conclusion: ['success', 'failure'] }
+                ]
+            }
+        } as typeof mobile
+        const api = (sent: Sent): Sent => ({ releaseTypes: [both], ...sent })
+        const ci = (attempt: number | undefined, sent: Sent = {}): Sent => ({
+            releaseTypes: [both],
+            source: {
+                kind: 'ci_run',
+                source: 'web',
+                workflow: 'build.yml',
+                ...(attempt !== undefined && { attempt })
+            },
+            ...sent
+        })
+        const warned = async (before: Sent, sent: Sent) => {
+            const s = setup()
+            await s.announce(before)
+            const result = await s.announce(sent)
+            if (!result.ok) throw new Error(result.error.message)
+            const [warning] = result.warnings
+            expect(untold(warning ?? {})).toEqual([])
+
+            return warning?.words
+        }
+        const failure = { source: { kind: 'api' as const, conclusion: 'failure' as const } }
+
+        expect(await warned(api({}), api({ ...failure, commitSha: 'abcdef1234' }))).toEqual({
+            id: 'release.ignored.other_commit',
+            params: { commit: 'abcdef1234', held: '9f2c1ab4e' }
+        })
+        expect(await warned(ci(3), ci(2, { status: 'failed' }))).toEqual({
+            id: 'release.ignored.older_attempt',
+            params: { status: 'failed', attempt: 2, held: 3 }
+        })
+        expect(await warned(ci(2, { status: 'failed' }), ci(undefined, { status: 'building' }))).toEqual({
+            id: 'release.ignored.failed_unnumbered'
+        })
+        expect(await warned(ci(2, { status: 'failed' }), ci(2, { status: 'building' }))).toEqual({
+            id: 'release.ignored.failed_attempt',
+            params: { held: 2 }
+        })
+        expect(await warned(api({}), api({ status: 'building' }))).toEqual({
+            id: 'release.ignored.finished',
+            params: { status: 'building', held: 'ready' }
+        })
     })
 })

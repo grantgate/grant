@@ -36,7 +36,7 @@
     "apps/server/src/tag-test.ts": 7,
     "apps/server/src/tokens.ts": 1,
     "packages/core/src/action-rules.ts": 1,
-    "packages/core/src/announce.ts": 44,
+    "packages/core/src/announce.ts": 13,
     "packages/core/src/api-tokens.ts": 9,
     "packages/core/src/release-type.ts": 5,
     "packages/core/src/run-callback.ts": 15,

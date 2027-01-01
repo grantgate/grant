@@ -409,7 +409,10 @@ describe('release-ready', () => {
             project: 'web',
             tag: 'v1.2.3',
             warnings: expect.arrayContaining([
-                { field: expect.stringMatching(/^(artifact|image)$/), message: reason }
+                expect.objectContaining({
+                    field: expect.stringMatching(/^(artifact|image)$/),
+                    message: reason
+                })
             ])
         })
         expect(JSON.stringify(lines)).not.toContain('was ignored')
@@ -563,7 +566,12 @@ describe('release-ready', () => {
         await expect(release()).resolves.toMatchObject({ status: 'failed' })
         expect(lines).toContainEqual(
             expect.objectContaining({
-                warnings: [{ field: 'state', message: expect.stringContaining('State must be one of') }]
+                warnings: [
+                    expect.objectContaining({
+                        field: 'state',
+                        message: expect.stringContaining('State must be one of')
+                    })
+                ]
             })
         )
     })

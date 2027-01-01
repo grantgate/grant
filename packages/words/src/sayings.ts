@@ -1719,5 +1719,85 @@ export const SAYINGS = {
         fields: message,
         params: { checked: 'number', all: 'number', max: 'number' }
     },
-    'google_chat.check.channels_unread': { fields: message, params: { read: 'number' } }
+    'google_chat.check.channels_unread': { fields: message, params: { read: 'number' } },
+    // A release that is not taken: its tag, ref, commit or link (packages/core/src/announce.ts).
+    'release.invalid_tag.long': { fields: message, params: { max: 'number' } },
+    'release.invalid_tag.spaces': { fields: message, params: {} },
+    'release.invalid_tag.unsafe': { fields: message, params: {} },
+    'release.invalid_tag.send': { fields: hint, params: {} },
+    'release.unknown_type': { fields: message, params: { type: 'string' } },
+    'release.unknown_type_fix': { fields: hint, params: {} },
+    'release.source_not_accepted.type': {
+        fields: message,
+        params: { type: 'string', sender: ['api', 'manual'] }
+    },
+    'release.source_not_accepted.any': { fields: message, params: { sender: ['api', 'manual'] } },
+    'release.source_hint.narrowed': {
+        fields: hint,
+        params: { fields: 'list', type: 'string', sender: ['api', 'manual'] }
+    },
+    'release.source_hint.choose': { fields: hint, params: { sender: ['api', 'manual'] } },
+    'release.source_hint.choice': { fields: hint, params: { fields: 'list', type: 'string' } },
+    'release.source_hint.publish': { fields: hint, params: { sender: ['api', 'manual'] } },
+    'release.source_hint.offered': { fields: hint, params: { types: 'list', sender: ['api', 'manual'] } },
+    'release.source_hint.add': { fields: hint, params: { sender: ['api', 'manual'] } },
+    'release.no_matching_type.type': { fields: message, params: { tag: 'string', type: 'string' } },
+    'release.no_matching_type.any': { fields: message, params: { tag: 'string', sender: ['api', 'manual'] } },
+    'release.no_matching_type.expected': { fields: hint, params: { patterns: 'list' } },
+    'release.branch_not_allowed': { fields: message, params: { tag: 'string', branch: 'string' } },
+    'release.branch_not_allowed_fix': { fields: hint, params: { branches: 'list' } },
+    'release.version_unreadable': { fields: message, params: { tag: 'string', types: 'list' } },
+    'release.version_unreadable_fix': { fields: hint, params: {} },
+    'release.ambiguous_type': { fields: message, params: { tag: 'string', types: 'list' } },
+    'release.ambiguous_type_fix': { fields: hint, params: {} },
+    'release.invalid_pattern_fix': { fields: hint, params: {} },
+    'release.invalid_ref': { fields: message, params: { max: 'number' } },
+    'release.invalid_ref_fix': { fields: hint, params: {} },
+    'release.invalid_commit': { fields: message, params: { commit: 'string' } },
+    'release.invalid_commit_fix': { fields: hint, params: {} },
+    'release.invalid_url': { fields: message, params: {} },
+    'release.invalid_url_fix': { fields: hint, params: {} },
+    'release.invalid_fields_fix': { fields: hint, params: { by: ['hand', 'announce'] } },
+    'release.missing_fields': { fields: message, params: { fields: 'list' } },
+    'release.missing_fields_fill': { fields: hint, params: { fields: 'list' } },
+    'release.exists': {
+        fields: message,
+        params: {
+            tag: 'string',
+            type: 'string',
+            status: ['building', 'ready', 'failed', 'superseded', 'withdrawn']
+        }
+    },
+    'release.exists_by_hand': { fields: hint, params: {} },
+    'release.exists_announced': { fields: hint, params: {} },
+    'release.withdrawn': { fields: message, params: { tag: 'string' } },
+    'release.withdrawn_fix': { fields: hint, params: {} },
+    'release.reannounce_rejected': { fields: message, params: { tag: 'string' } },
+    'release.reannounce_rejected_fix': { fields: hint, params: {} },
+    'release.contended': { fields: message, params: { tag: 'string' } },
+    'release.contended_fix': { fields: hint, params: {} },
+    // A result set aside as older than what the release has.
+    'release.ignored.other_commit': { fields: message, params: { commit: 'string', held: 'string' } },
+    'release.ignored.older_attempt': {
+        fields: message,
+        params: { status: ['building', 'ready', 'failed'], attempt: 'number', held: 'number' }
+    },
+    'release.ignored.failed_unnumbered': { fields: message, params: {} },
+    'release.ignored.failed_attempt': { fields: message, params: { held: 'number' } },
+    'release.ignored.finished': {
+        fields: message,
+        params: { status: ['building', 'ready', 'failed'], held: ['ready', 'superseded'] }
+    },
+    // A value that was sent and does not fit its field, by the field’s label.
+    'release.field_invalid.text': { fields: message, params: { label: 'string' } },
+    'release.field_invalid.long': { fields: message, params: { label: 'string', max: 'number' } },
+    'release.field_invalid.unsafe': { fields: message, params: { label: 'string' } },
+    'release.field_invalid.url': { fields: message, params: { label: 'string' } },
+    'release.field_invalid.number': { fields: message, params: { label: 'string' } },
+    'release.field_invalid.enum': { fields: message, params: { label: 'string', options: 'list' } },
+    'release.field_invalid.image_ref': { fields: message, params: { label: 'string' } },
+    'release.field_invalid.json_depth': { fields: message, params: { label: 'string', depth: 'number' } },
+    'release.field_invalid.json_size': { fields: message, params: { label: 'string', kb: 'number' } },
+    'release.field_invalid.json_unsafe': { fields: message, params: { label: 'string' } },
+    'release.field_invalid.datetime': { fields: message, params: { label: 'string' } }
 } as const satisfies Record<string, Saying>

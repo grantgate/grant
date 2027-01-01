@@ -13,7 +13,7 @@ import {
     type ReleaseType,
     takesSent
 } from '@grantgate/config-model'
-import { type Joined, said } from '@grantgate/words'
+import { type Joined, joined, type Quoted, said, type Words } from '@grantgate/words'
 import type {
     Clock,
     IdGenerator,
@@ -34,6 +34,7 @@ import {
     type FieldValue,
     hasUnsafeChars,
     isHttpsUrl,
+    MAX_TAG_LENGTH,
     matchReleaseType,
     resolveFields,
     type TagSource,
@@ -197,7 +198,10 @@ type RefusedTypes = Extract<TypeMatch, { reason: 'source_not_accepted' }>['types
  * What a sender that no release type takes can do about it. Only sources that something can send are offered,
  * the `api` and `manual` ones that name nothing: another takes nothing, or is of a kind nothing sends.
  */
-function sourceHint(sent: TagSource, types: RefusedTypes): string {
+/** A hint, with what names it where a person can meet it: who sends by hand or through the API. */
+type Hint = { hint: string; words?: Words | Joined }
+
+function sourceHint(sent: TagSource, types: RefusedTypes): Hint {
     const { kind } = sent
     const usable = (source: TagSource) => takesSent(source, 'api') || takesSent(source, 'manual')
     const offered = types.flatMap(({ type, sources }) => {
@@ -227,7 +231,7 @@ function sourceHint(sent: TagSource, types: RefusedTypes): string {
             open.join(', or ') ||
             "add the source `api`, with no `source` or `workflow`, to a release type's detection sources to announce them, or `manual` to create them by hand"
 
-        return `${taken}Grant does not detect releases from ${kind} yet: ${instead}.`
+        return { hint: `${taken}Grant does not detect releases from ${kind} yet: ${instead}.` }
     }
 
     // A source of the sender's own kind is likely the one meant to take it.
@@ -241,98 +245,226 @@ function sourceHint(sent: TagSource, types: RefusedTypes): string {
     const [only, ...others] = narrowed
     const names = `${kind === 'api' ? 'an announcement' : 'a release made by hand'} names no repository or workflow`
 
+    const listed = (type: string) =>
+        narrowedFields(types.find((each) => each.type === type)?.sources ?? [], kind)
+
     if (only && others.length === 0) {
-        return `Remove ${only.fields} from the \`${kind}\` source of release type ${only.type}, and publish: ${names}.`
+        return said('release.source_hint.narrowed', {
+            params: { fields: listed(only.type), type: only.type, sender: kind },
+            hint: `Remove ${only.fields} from the \`${kind}\` source of release type ${only.type}, and publish: ${names}.`
+        })
     }
     if (only) {
         const choices = narrowed.map(({ type, fields }) => `${fields} from ${type}`).join(', or ')
 
-        return `From the \`${kind}\` source of the release type meant to take it, remove what it names: ${choices}. Then publish: ${names}.`
+        return {
+            hint: `From the \`${kind}\` source of the release type meant to take it, remove what it names: ${choices}. Then publish: ${names}.`,
+            words: {
+                hint: [
+                    { id: 'release.source_hint.choose', params: { sender: kind } },
+                    ...narrowed.map(({ type }) => ({
+                        id: 'release.source_hint.choice',
+                        params: { fields: listed(type), type }
+                    })),
+                    { id: 'release.source_hint.publish', params: { sender: kind } }
+                ]
+            }
+        }
     }
 
     const added = `the source \`${kind}\`, with no \`source\` or \`workflow\`,`
 
     return offered.length > 0
-        ? `${taken}Send from one of these, or add ${added} to a release type's detection sources.`
-        : `Add ${added} to a release type's detection sources.`
+        ? said('release.source_hint.offered', {
+              params: { types: offered.map((each) => each.slice(0, each.indexOf(' from '))), sender: kind },
+              hint: `${taken}Send from one of these, or add ${added} to a release type's detection sources.`
+          })
+        : said('release.source_hint.add', {
+              params: { sender: kind },
+              hint: `Add ${added} to a release type's detection sources.`
+          })
 }
+
+/** Why a release by a person's sender is not taken. A provider's event has no words: nobody reads it there. */
+function notTaken(source: TagSource, typeId: string | undefined): { message: string; words?: Words } {
+    const sent = describeSource(source)
+    const message = typeId
+        ? `Release type ${typeId} does not take releases from ${sent}.`
+        : `No release type in this project takes releases from ${sent}.`
+
+    if (!isSentKind(source.kind)) return { message }
+
+    return typeId
+        ? said('release.source_not_accepted.type', { params: { type: typeId, sender: source.kind }, message })
+        : said('release.source_not_accepted.any', { params: { sender: source.kind }, message })
+}
+
+const INVALID_TAG = {
+    long: 'release.invalid_tag.long',
+    spaces: 'release.invalid_tag.spaces',
+    unsafe: 'release.invalid_tag.unsafe'
+} as const
 
 function matchError(input: TagRead, match: Exclude<TypeMatch, { ok: true }>): AnnounceError {
     const base = { status: 422 } as const
     const kind = input.source.kind
 
     switch (match.reason) {
-        case 'invalid_tag':
+        case 'invalid_tag': {
+            const message = `The tag ${match.message}.`
+
             return {
                 ...base,
                 code: 'release.invalid_tag',
-                message: `The tag ${match.message}.`,
-                hint: 'Send the tag exactly as it is in the repository.'
+                ...joined(
+                    [
+                        match.fault === 'long'
+                            ? said(INVALID_TAG.long, { params: { max: MAX_TAG_LENGTH }, message })
+                            : said(INVALID_TAG[match.fault], { message })
+                    ],
+                    [
+                        said('release.invalid_tag.send', {
+                            hint: 'Send the tag exactly as it is in the repository.'
+                        })
+                    ]
+                )
             }
+        }
         case 'unknown_type':
             return {
                 ...base,
                 code: 'release.unknown_type',
-                message: `There is no release type ${match.typeId} in this project.`,
-                hint: 'Use the id of a release type from the project settings, or leave the type out.',
+                ...joined(
+                    [
+                        said('release.unknown_type', {
+                            params: { type: match.typeId },
+                            message: `There is no release type ${match.typeId} in this project.`
+                        })
+                    ],
+                    [
+                        said('release.unknown_type_fix', {
+                            hint: 'Use the id of a release type from the project settings, or leave the type out.'
+                        })
+                    ]
+                ),
                 details: { types: input.releaseTypes.map((type) => type.id) }
             }
-        case 'source_not_accepted': {
-            const sent = describeSource(input.source)
-
+        case 'source_not_accepted':
             return {
                 ...base,
                 code: 'release.source_not_accepted',
-                message: input.typeId
-                    ? `Release type ${input.typeId} does not take releases from ${sent}.`
-                    : `No release type in this project takes releases from ${sent}.`,
-                hint: sourceHint(input.source, match.types),
+                ...joined([notTaken(input.source, input.typeId)], [sourceHint(input.source, match.types)]),
                 details: { sent: input.source, types: match.types }
             }
-        }
-        case 'no_match':
+        case 'no_match': {
+            const patterns = match.expected.map((expected) => expected.pattern)
+            const message = input.typeId
+                ? `${input.tag} does not match the tag pattern of release type ${input.typeId}.`
+                : `${input.tag} does not match any release type that takes releases from ${kind}.`
+
             return {
                 ...base,
                 code: 'release.no_matching_type',
-                message: input.typeId
-                    ? `${input.tag} does not match the tag pattern of release type ${input.typeId}.`
-                    : `${input.tag} does not match any release type that takes releases from ${kind}.`,
-                hint: `Expected a tag like ${match.expected.map((expected) => expected.pattern).join(' or ')}.`,
+                ...joined(
+                    [
+                        input.typeId
+                            ? said('release.no_matching_type.type', {
+                                  params: { tag: input.tag, type: input.typeId },
+                                  message
+                              })
+                            : isSentKind(kind)
+                              ? said('release.no_matching_type.any', {
+                                    params: { tag: input.tag, sender: kind },
+                                    message
+                                })
+                              : { message }
+                    ],
+                    [
+                        said('release.no_matching_type.expected', {
+                            params: { patterns },
+                            hint: `Expected a tag like ${patterns.join(' or ')}.`
+                        })
+                    ]
+                ),
                 details: { expected: match.expected }
             }
-        case 'branch_not_allowed':
+        }
+        case 'branch_not_allowed': {
+            const branches = match.types.flatMap((type) => type.branches)
+
             return {
                 ...base,
                 code: 'release.branch_not_allowed',
-                message: `${input.tag} was built from ${match.branch}, a branch its release type does not take.`,
-                hint: `Build it from ${match.types.flatMap((type) => type.branches).join(' or ')}, or add the branch to the release type.`,
+                ...joined(
+                    [
+                        said('release.branch_not_allowed', {
+                            params: { tag: input.tag, branch: match.branch },
+                            message: `${input.tag} was built from ${match.branch}, a branch its release type does not take.`
+                        })
+                    ],
+                    [
+                        said('release.branch_not_allowed_fix', {
+                            params: { branches },
+                            hint: `Build it from ${branches.join(' or ')}, or add the branch to the release type.`
+                        })
+                    ]
+                ),
                 details: { branch: match.branch, types: match.types }
             }
-        case 'version_unreadable':
+        }
+        case 'version_unreadable': {
+            const types = match.types.map((type) => type.type)
+
             return {
                 ...base,
                 code: 'release.version_unreadable',
-                message: `${input.tag} matches release type ${match.types.map((type) => type.type).join(', ')}, but has no ${match.types.map((type) => type.scheme).join(' or ')} version in it.`,
-                hint: "Put the version in the tag the way the release type's version scheme reads it, or change the scheme.",
+                ...joined(
+                    [
+                        said('release.version_unreadable', {
+                            params: { tag: input.tag, types },
+                            message: `${input.tag} matches release type ${types.join(', ')}, but has no ${match.types.map((type) => type.scheme).join(' or ')} version in it.`
+                        })
+                    ],
+                    [
+                        said('release.version_unreadable_fix', {
+                            hint: "Put the version in the tag the way the release type's version scheme reads it, or change the scheme."
+                        })
+                    ]
+                ),
                 details: { types: match.types }
             }
+        }
         case 'ambiguous':
             return {
                 ...base,
                 code: 'release.ambiguous_type',
-                message: `${input.tag} matches more than one release type: ${match.types.join(', ')}.`,
-                hint: 'Make the tag patterns of these release types not overlap, or pass the type.',
+                ...joined(
+                    [
+                        said('release.ambiguous_type', {
+                            params: { tag: input.tag, types: match.types },
+                            message: `${input.tag} matches more than one release type: ${match.types.join(', ')}.`
+                        })
+                    ],
+                    [
+                        said('release.ambiguous_type_fix', {
+                            hint: 'Make the tag patterns of these release types not overlap, or pass the type.'
+                        })
+                    ]
+                ),
                 details: { types: match.types }
             }
         case 'invalid_pattern': {
             const each = match.types.map(unusable)
+            const fix = said('release.invalid_pattern_fix', {
+                hint: `Fix the ${[...new Set(match.types.map((type) => type.part))].join(' and ')} in the release type settings and publish.`
+            })
 
             return {
                 ...base,
                 code: 'release.invalid_pattern',
                 message: each.map(({ message }) => message).join('; '),
-                words: { message: each.flatMap(({ words }) => words) },
-                hint: `Fix the ${[...new Set(match.types.map((type) => type.part))].join(' and ')} in the release type settings and publish.`,
+                words: { message: each.flatMap(({ words }) => words), hint: [fix.words] },
+                hint: fix.hint,
                 details: { types: match.types.map(({ words, ...type }) => type) }
             }
         }
@@ -363,8 +495,19 @@ function asMatched({ tag, source, typeId, ...input }: TagRead) {
         return refuse({
             code: 'release.invalid_ref',
             status: 422,
-            message: `The ref must be at most ${MAX_REF} characters, without control characters or broken Unicode.`,
-            hint: 'Send the branch or tag the release was built from, such as refs/heads/main.'
+            ...joined(
+                [
+                    said('release.invalid_ref', {
+                        params: { max: MAX_REF },
+                        message: `The ref must be at most ${MAX_REF} characters, without control characters or broken Unicode.`
+                    })
+                ],
+                [
+                    said('release.invalid_ref_fix', {
+                        hint: 'Send the branch or tag the release was built from, such as refs/heads/main.'
+                    })
+                ]
+            )
         })
     }
 
@@ -428,8 +571,19 @@ export async function announceRelease(ports: AnnouncePorts, input: AnnounceInput
         return fail({
             code: 'release.invalid_commit',
             status: 422,
-            message: `${commitSha} is not a commit SHA.`,
-            hint: 'Send the full or short hexadecimal SHA of the commit the release was built from.'
+            ...joined(
+                [
+                    said('release.invalid_commit', {
+                        params: { commit: commitSha },
+                        message: `${commitSha} is not a commit SHA.`
+                    })
+                ],
+                [
+                    said('release.invalid_commit_fix', {
+                        hint: 'Send the full or short hexadecimal SHA of the commit the release was built from.'
+                    })
+                ]
+            )
         })
     }
 
@@ -437,8 +591,14 @@ export async function announceRelease(ports: AnnouncePorts, input: AnnounceInput
         return fail({
             code: 'release.invalid_url',
             status: 422,
-            message: 'The release URL must be an https:// URL.',
-            hint: 'Send the link to the release or build page, or leave it out.'
+            ...joined(
+                [said('release.invalid_url', { message: 'The release URL must be an https:// URL.' })],
+                [
+                    said('release.invalid_url_fix', {
+                        hint: 'Send the link to the release or build page, or leave it out.'
+                    })
+                ]
+            )
         })
     }
 
@@ -542,14 +702,23 @@ export async function announceRelease(ports: AnnouncePorts, input: AnnounceInput
         )
 
         if (resolved.issues.length > 0) {
+            const fix = said('release.invalid_fields_fix', {
+                params: { by: byHand ? 'hand' : 'announce' },
+                hint: byHand
+                    ? 'Fix the field values and create the release again.'
+                    : 'Fix the field values and announce again.'
+            })
+            const named = resolved.issues.map(
+                ({ message, words }): Words | Quoted => words ?? { english: message }
+            )
+
             return refuse({
                 code: 'release.invalid_fields',
                 status: 422,
                 // A sentence, so that the hint after it reads as another.
                 message: `${resolved.issues.map((issue) => issue.message).join('; ')}.`,
-                hint: byHand
-                    ? 'Fix the field values and create the release again.'
-                    : 'Fix the field values and announce again.',
+                words: { message: named, hint: [fix.words] },
+                hint: fix.hint,
                 details: { issues: resolved.issues }
             })
         }
@@ -575,13 +744,18 @@ export async function announceRelease(ports: AnnouncePorts, input: AnnounceInput
 
         if (status === 'ready' && resolved.missing.length > 0 && !alreadyPast) {
             if (type.lifecycle.readyOn !== 'fields_complete') {
-                return refuse({
-                    code: 'release.missing_fields',
-                    status: 422,
-                    message: `Required fields are missing: ${resolved.missing.join(', ')}.`,
-                    hint: byHand
-                        ? `Fill in ${resolved.missing.join(', ')}, then create the release again.`
-                        : `Send them (${resolved.missing
+                const missing = said('release.missing_fields', {
+                    params: { fields: resolved.missing },
+                    message: `Required fields are missing: ${resolved.missing.join(', ')}.`
+                })
+                // By CI the hint names the command and the body, which is read in a build log.
+                const fill: Hint = byHand
+                    ? said('release.missing_fields_fill', {
+                          params: { fields: resolved.missing },
+                          hint: `Fill in ${resolved.missing.join(', ')}, then create the release again.`
+                      })
+                    : {
+                          hint: `Send them (${resolved.missing
                               .map((key) => {
                                   // Where the value goes: `--field key=…`, or the body path the field's `from` reads.
                                   const from = type.fields.find((def) => def.key === key)?.from
@@ -592,7 +766,13 @@ export async function announceRelease(ports: AnnouncePorts, input: AnnounceInput
                               })
                               .join(
                                   '; '
-                              )}), announce it as building first, or set the release type to become ready when its fields are complete.`,
+                              )}), announce it as building first, or set the release type to become ready when its fields are complete.`
+                      }
+
+                return refuse({
+                    code: 'release.missing_fields',
+                    status: 422,
+                    ...joined([missing], [fill]),
                     details: { missing: resolved.missing }
                 })
             }
@@ -616,11 +796,23 @@ export async function announceRelease(ports: AnnouncePorts, input: AnnounceInput
         fail({
             code: 'release.exists',
             status: 409,
-            message: `${input.tag} is already a ${type.name} release, and it is ${release.status}.`,
-            hint:
-                release.source === 'manual'
-                    ? 'A release is created once. Tag a new version for another build.'
-                    : 'CI announced it, so CI decides what becomes of it. Tag a new version for another build.',
+            ...joined(
+                [
+                    said('release.exists', {
+                        params: { tag: input.tag, type: type.name, status: release.status },
+                        message: `${input.tag} is already a ${type.name} release, and it is ${release.status}.`
+                    })
+                ],
+                [
+                    release.source === 'manual'
+                        ? said('release.exists_by_hand', {
+                              hint: 'A release is created once. Tag a new version for another build.'
+                          })
+                        : said('release.exists_announced', {
+                              hint: 'CI announced it, so CI decides what becomes of it. Tag a new version for another build.'
+                          })
+                ]
+            ),
             details: { releaseId: release.id, status: release.status, source: release.source }
         })
 
@@ -664,8 +856,15 @@ export async function announceRelease(ports: AnnouncePorts, input: AnnounceInput
             return fail({
                 code: 'release.withdrawn',
                 status: 409,
-                message: `${input.tag} was withdrawn and cannot be announced again.`,
-                hint: 'Tag a new version instead.'
+                ...joined(
+                    [
+                        said('release.withdrawn', {
+                            params: { tag: input.tag },
+                            message: `${input.tag} was withdrawn and cannot be announced again.`
+                        })
+                    ],
+                    [said('release.withdrawn_fix', { hint: 'Tag a new version instead.' })]
+                )
             })
         }
 
@@ -704,7 +903,10 @@ export async function announceRelease(ports: AnnouncePorts, input: AnnounceInput
                     warnings: [
                         {
                             field: 'status',
-                            message: `failed was ignored: it is for commit ${commitSha}, not the release's ${existing.commitSha}. Announce the new commit as building first, or send status failed explicitly`
+                            ...said('release.ignored.other_commit', {
+                                params: { commit: String(commitSha), held: String(existing.commitSha) },
+                                message: `failed was ignored: it is for commit ${commitSha}, not the release's ${existing.commitSha}. Announce the new commit as building first, or send status failed explicitly`
+                            })
                         }
                     ]
                 }
@@ -725,7 +927,14 @@ export async function announceRelease(ports: AnnouncePorts, input: AnnounceInput
                     warnings: [
                         {
                             field: 'status',
-                            message: `${requested} was ignored, with the fields and links it carries: it is for run attempt ${runAttempt}, and the build is at attempt ${existing.buildAttempt}`
+                            ...said('release.ignored.older_attempt', {
+                                params: {
+                                    status: requested,
+                                    attempt: runAttempt,
+                                    held: existing.buildAttempt
+                                },
+                                message: `${requested} was ignored, with the fields and links it carries: it is for run attempt ${runAttempt}, and the build is at attempt ${existing.buildAttempt}`
+                            })
                         }
                     ]
                 }
@@ -743,6 +952,12 @@ export async function announceRelease(ports: AnnouncePorts, input: AnnounceInput
                     ? runAttempt <= existing.buildAttempt
                     : input.source.kind === 'ci_run' && runAttempt === undefined)
             ) {
+                const message = `building was ignored, with the fields and links it carries: this build already failed${
+                    runAttempt === undefined
+                        ? ', and the event does not say which run attempt it is for'
+                        : ` at attempt ${existing.buildAttempt}`
+                }. A re-run counts when it sends a higher run attempt`
+
                 return {
                     ok: true,
                     outcome: 'unchanged',
@@ -750,11 +965,12 @@ export async function announceRelease(ports: AnnouncePorts, input: AnnounceInput
                     warnings: [
                         {
                             field: 'status',
-                            message: `building was ignored, with the fields and links it carries: this build already failed${
-                                runAttempt === undefined
-                                    ? ', and the event does not say which run attempt it is for'
-                                    : ` at attempt ${existing.buildAttempt}`
-                            }. A re-run counts when it sends a higher run attempt`
+                            ...(runAttempt === undefined
+                                ? said('release.ignored.failed_unnumbered', { message })
+                                : said('release.ignored.failed_attempt', {
+                                      params: { held: Number(existing.buildAttempt) },
+                                      message
+                                  }))
                         }
                     ]
                 }
@@ -774,11 +990,17 @@ export async function announceRelease(ports: AnnouncePorts, input: AnnounceInput
                     warnings: [
                         {
                             field: 'status',
-                            message: `${requested} was ignored, with the fields and links it carries: this build is already ${existing.status}, so the result is an older one${
-                                requested === 'failed'
-                                    ? '. To mark the build failed, send status failed explicitly'
-                                    : ''
-                            }`
+                            ...said('release.ignored.finished', {
+                                params: {
+                                    status: requested,
+                                    held: existing.status === 'ready' ? 'ready' : 'superseded'
+                                },
+                                message: `${requested} was ignored, with the fields and links it carries: this build is already ${existing.status}, so the result is an older one${
+                                    requested === 'failed'
+                                        ? '. To mark the build failed, send status failed explicitly'
+                                        : ''
+                                }`
+                            })
                         }
                     ]
                 }
@@ -888,8 +1110,19 @@ export async function announceRelease(ports: AnnouncePorts, input: AnnounceInput
             return fail({
                 code: 'release.reannounce_rejected',
                 status: 409,
-                message: `${input.tag} was already announced with a different commit, fields, authors or changes.`,
-                hint: 'This release type does not take re-announcements: tag a new version.',
+                ...joined(
+                    [
+                        said('release.reannounce_rejected', {
+                            params: { tag: input.tag },
+                            message: `${input.tag} was already announced with a different commit, fields, authors or changes.`
+                        })
+                    ],
+                    [
+                        said('release.reannounce_rejected_fix', {
+                            hint: 'This release type does not take re-announcements: tag a new version.'
+                        })
+                    ]
+                ),
                 details: { commitSha: existing.commitSha }
             })
         }
@@ -1095,7 +1328,14 @@ export async function announceRelease(ports: AnnouncePorts, input: AnnounceInput
     return fail({
         code: 'release.contended',
         status: 503,
-        message: `${input.tag} is being announced by several requests at once.`,
-        hint: 'Retry in a few seconds.'
+        ...joined(
+            [
+                said('release.contended', {
+                    params: { tag: input.tag },
+                    message: `${input.tag} is being announced by several requests at once.`
+                })
+            ],
+            [said('release.contended_fix', { hint: 'Retry in a few seconds.' })]
+        )
     })
 }
