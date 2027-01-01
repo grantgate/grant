@@ -390,15 +390,30 @@ describe('projects and their configuration over HTTP', () => {
             expect(await created.json()).toEqual({ id: expect.any(String), slug: 'web', name: 'Web' })
             expect((await call(member, 'GET', '')).status).toBe(200)
 
+            // A role Grant does not know gives nothing.
+            const guest = person('member')
+            people.set(guest.id, { ...(people.get(guest.id) as Person), roles: { [org]: 'guest' } })
+            expect(await (await create(guest)).json()).toMatchObject({
+                words: { id: 'auth.forbidden.create_project' }
+            })
+
             const taken = await create(person('owner'))
             expect(taken.status).toBe(409)
-            expect(await taken.json()).toMatchObject({ code: 'project.slug_taken' })
+            expect(await taken.json()).toMatchObject({
+                code: 'project.slug_taken',
+                words: { id: 'project.slug_taken.create', params: { slug: 'web' } }
+            })
+            const huge = await call(member, 'POST', '', { slug: 'a'.repeat(5_000), name: 'x' })
+            expect(await huge.json()).toMatchObject({ words: { id: 'request.too_large.project_new' } })
 
             for (const body of [{ slug: 'Web App', name: 'x' }, { slug: 'ok', name: '' }, { slug: 'ok' }]) {
                 const refused = await call(member, 'POST', '', body)
 
                 expect(refused.status).toBe(422)
-                expect(await refused.json()).toMatchObject({ code: 'validation.failed' })
+                expect(await refused.json()).toMatchObject({
+                    code: 'validation.failed',
+                    words: { id: 'validation.failed.project' }
+                })
             }
 
             expect((await app.request(`${BASE}/api/v1/projects`, { method: 'POST' })).status).toBe(401)
@@ -1004,6 +1019,9 @@ describe('projects and their configuration over HTTP', () => {
                 }
             }
             expect(await codeOf(await read(owner, 'nothing'))).toBe('not_found')
+            expect(await (await read(owner, 'nothing')).json()).toMatchObject({
+                words: { id: 'not_found.config_project', params: { ref: 'nothing' } }
+            })
             expect((await read({ headers: {} })).status).toBe(401)
             expect((await rename({ headers: {} })).status).toBe(401)
             expect(await (await read(owner)).json()).toMatchObject({ name: 'Web' })
@@ -1020,6 +1038,20 @@ describe('projects and their configuration over HTTP', () => {
             expect(await (await read(owner)).json()).toMatchObject({ name: 'Shop' })
         })
 
+        it('names the refusals of a change', async () => {
+            const owner = person('owner')
+            await create(owner)
+            const member = person('member')
+
+            for (const [response, id] of [
+                [await rename(member), 'auth.forbidden.configure_project'],
+                [await rename(owner, { name: '' }), 'validation.failed.project_change'],
+                [await rename(owner, { name: 'a'.repeat(5_000) }), 'request.too_large.project_change']
+            ] as const) {
+                expect(await response.json()).toMatchObject({ words: { id } })
+            }
+        })
+
         it('takes the name from the configuration once published, and says how to change it', async () => {
             const owner = person('owner')
             await create(owner)
@@ -1033,6 +1065,7 @@ describe('projects and their configuration over HTTP', () => {
             expect(refused.status).toBe(409)
             expect(await refused.json()).toMatchObject({
                 code: 'project.name_from_config',
+                words: { id: 'project.name_from_config', params: { project: 'web' } },
                 detail: expect.stringContaining('Change project.name in the draft and publish it.')
             })
             expect(await (await read(owner)).json()).toMatchObject({ name: 'Web' })

@@ -2,6 +2,7 @@
 // API tokens (.plan/12 §7, D-12.27): issuing a project's CI token and authenticating any API token.
 
 import { CI_TOKEN_SCOPES, type CiTokenScope, type Permission } from '@grantgate/config-model'
+import { said, type Words } from '@grantgate/words'
 import type {
     ApiTokenKind,
     ApiTokenRecord,
@@ -36,7 +37,30 @@ export interface ApiTokenError {
     status: 401 | 422
     message: string
     hint?: string
+    /** Names `message`, where the fields that are wrong are ones a person types. */
+    words?: Words
     details?: { issues: Array<{ field: 'name' | 'scopes' | 'expiresInDays'; message: string }> }
+}
+
+type Issues = NonNullable<ApiTokenError['details']>['issues']
+
+/** What names the sentences of a name and a number of days that are wrong. A scope's have none. */
+function tokenWords(issues: Issues, detail: string): Words | undefined {
+    const [first, second] = issues.map((issue) => issue.field)
+    const name = { max: API_TOKEN_NAME_MAX }
+    const days = { max: API_TOKEN_DAYS.max }
+
+    if (first === 'name' && second === undefined) {
+        return said('token.invalid.name', { params: name, detail }).words
+    }
+    if (first === 'expiresInDays') return said('token.invalid.days', { params: days, detail }).words
+    if (first === 'name' && second === 'expiresInDays') {
+        const params = { nameMax: name.max, daysMax: days.max }
+
+        return said('token.invalid.both', { params, detail }).words
+    }
+
+    return undefined
 }
 
 export interface IssueCiTokenInput {
@@ -88,13 +112,17 @@ export async function issueCiToken(
     }
 
     if (issues.length > 0) {
+        const message = issues.map((issue) => issue.message).join(' ')
+        const words = tokenWords(issues, message)
+
         return {
             ok: false,
             error: {
                 code: 'validation.failed',
                 status: 422,
-                message: issues.map((issue) => issue.message).join(' '),
+                message,
                 hint: 'Fix the fields listed and create the token again.',
+                ...(words && { words }),
                 details: { issues }
             }
         }

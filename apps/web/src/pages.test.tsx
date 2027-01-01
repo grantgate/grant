@@ -212,7 +212,8 @@ function respond(url: string, init?: RequestInit): Response | Promise<Response> 
         if (server.createStatus !== 201) {
             return json(server.createStatus, {
                 code: 'auth.forbidden',
-                detail: 'Only owners and admins of the organization can manage API tokens.'
+                detail: 'Only owners and admins of the organization can manage API tokens.',
+                words: { id: 'auth.forbidden.tokens' }
             })
         }
 
@@ -726,6 +727,17 @@ describe('API tokens', () => {
         expect([...container.querySelectorAll('option')].map((option) => option.textContent)).toEqual(
             expect.arrayContaining(['Web', 'Old app (archived)'])
         )
+    })
+
+    it('says in Thai why a token is refused', async () => {
+        server.createStatus = 403
+        await chooseLocale('th')
+        await render('/tokens')
+        await settle()
+        await createToken('release pipeline')
+
+        expect(container.textContent).toContain('เฉพาะเจ้าของและผู้ดูแลองค์กรจัดการ API token ได้')
+        expect(container.textContent).not.toContain('Only owners and admins')
     })
 
     it('creates a token, shows it once, and lists it without it', async () => {

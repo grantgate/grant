@@ -123,7 +123,12 @@ describe('the built-in templates', () => {
 
         const none = await server.asOwner('GET', '/templates/acme-web')
 
-        expect([none.status, (await json(none)).code]).toEqual([404, 'template.not_found'])
+        const said = await json(none)
+        expect([none.status, said.code, said.words]).toEqual([
+            404,
+            'template.not_found',
+            { id: 'template.not_found' }
+        ])
     })
 
     it.each(all.map(({ metadata }) => metadata.id))(

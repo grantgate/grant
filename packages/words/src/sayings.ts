@@ -1372,5 +1372,22 @@ export const SAYINGS = {
     'not_found.roles': { fields: titled, params: { user: 'string', project: 'string' } },
     'auth.step_up_required.admin': { fields: titled, params: { minutes: 'number' } },
     'auth.passkey_required.admin': { fields: titled, params: { minutes: 'number' } },
-    'auth.passkey_unavailable.admin': { fields: titled, params: { minutes: 'number', why: 'quoted' } }
+    'auth.passkey_unavailable.admin': { fields: titled, params: { minutes: 'number', why: 'quoted' } },
+    // API tokens, projects and templates
+    'auth.forbidden.tokens': { fields: titled, params: {} },
+    'request.too_large.token': { fields: titled, params: {} },
+    'validation.failed.token_body': { fields: titled, params: {} },
+    'token.invalid.name': { fields: ['detail'], params: { max: 'number' } },
+    'token.invalid.days': { fields: ['detail'], params: { max: 'number' } },
+    'token.invalid.both': { fields: ['detail'], params: { nameMax: 'number', daysMax: 'number' } },
+    'not_found.token': { fields: titled, params: {} },
+    'auth.forbidden.create_project': { fields: titled, params: {} },
+    'auth.forbidden.configure_project': { fields: titled, params: { project: 'string' } },
+    'request.too_large.project_new': { fields: titled, params: {} },
+    'request.too_large.project_change': { fields: titled, params: {} },
+    'validation.failed.project': { fields: titled, params: {} },
+    'project.slug_taken.create': { fields: titled, params: { slug: 'string' } },
+    'validation.failed.project_change': { fields: titled, params: {} },
+    'project.name_from_config': { fields: titled, params: { project: 'string' } },
+    'template.not_found': { fields: titled, params: {} }
 } as const satisfies Record<string, Saying>

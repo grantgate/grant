@@ -5,6 +5,7 @@
 
 import { exportEnvelopeSchema } from '@grantgate/config-model'
 import { templates } from '@grantgate/templates'
+import { said } from '@grantgate/words'
 import { Hono } from 'hono'
 import type { z } from 'zod'
 import { describe } from './api-docs.ts'
@@ -61,8 +62,10 @@ export function templateRoutes(auth: OrgAuth) {
             return problem(c, {
                 status: 404,
                 code: 'template.not_found',
-                title: 'No such template',
-                detail: 'Grant ships no template of this id. List them with GET /api/v1/templates.'
+                ...said('template.not_found', {
+                    title: 'No such template',
+                    detail: 'Grant ships no template of this id. List them with GET /api/v1/templates.'
+                })
             })
         }
 

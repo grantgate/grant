@@ -8,6 +8,7 @@ import { join } from 'node:path'
 import { createApiTokens } from '@grantgate/auth'
 import { uuidv7Generator } from '@grantgate/core'
 import { openSqlite, type Store } from '@grantgate/db'
+import { untold } from '@grantgate/words/testing'
 import { Hono } from 'hono'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { type ApiTokenVariables, requireApiToken } from './api-token-auth.ts'
@@ -163,11 +164,19 @@ describe('API tokens over HTTP', () => {
 
         const member = await create(person({ [org]: 'member' }), { project: 'web', name: 'ci' })
         expect(member.status).toBe(403)
-        expect(await member.json()).toMatchObject({ code: 'auth.forbidden', permission: 'token.manage' })
+        const refusal = await member.json()
+        expect(refusal).toMatchObject({
+            code: 'auth.forbidden',
+            permission: 'token.manage',
+            words: { id: 'auth.forbidden.tokens' }
+        })
+        expect(untold(refusal as Parameters<typeof untold>[0])).toEqual([])
 
         // Another organization's project is not found from here, by slug or id.
         const owner = person({ [org]: 'owner' })
-        expect((await create(owner, { project: 'theirs', name: 'ci' })).status).toBe(404)
+        const theirs = await create(owner, { project: 'theirs', name: 'ci' })
+        expect(theirs.status).toBe(404)
+        expect(await theirs.json()).toMatchObject({ words: { id: 'not_found.config_project' } })
         expect((await app.request(`${BASE}/api/v1/tokens?project=theirs`, { headers: owner })).status).toBe(
             404
         )
@@ -249,7 +258,8 @@ describe('API tokens over HTTP', () => {
         expect(shape.status).toBe(422)
         expect(await shape.json()).toMatchObject({
             code: 'validation.failed',
-            errors: [{ pointer: '/name' }]
+            errors: [{ pointer: '/name' }],
+            words: { id: 'validation.failed.token_body' }
         })
 
         const values = await create(owner, {
@@ -262,6 +272,19 @@ describe('API tokens over HTTP', () => {
             code: 'validation.failed',
             errors: [{ pointer: '/name' }, { pointer: '/scopes' }, { pointer: '/expiresInDays' }]
         })
+
+        // What a person types is named: a scope is a CI's to ask for.
+        for (const [body, id] of [
+            [{ project: 'web', name: ' ' }, 'token.invalid.name'],
+            [{ project: 'web', name: 'ci', expiresInDays: 400 }, 'token.invalid.days'],
+            [{ project: 'web', name: ' ', expiresInDays: 0 }, 'token.invalid.both']
+        ] as const) {
+            const refused = (await (await create(owner, body)).json()) as Parameters<typeof untold>[0]
+            expect(refused).toMatchObject({ words: { id } })
+            expect(untold(refused)).toEqual([])
+        }
+        const huge = await create(owner, { project: 'web', name: 'a'.repeat(9_000) })
+        expect(await huge.json()).toMatchObject({ words: { id: 'request.too_large.token' } })
     })
 
     it('revokes a token once, only in its own organization', async () => {
@@ -275,6 +298,7 @@ describe('API tokens over HTTP', () => {
         expect((await revoke(person({ [otherOrg]: 'owner' }, otherOrg))).status).toBe(404)
         expect((await revoke(person({ [org]: 'member' }))).status).toBe(403)
         expect((await revoke(owner)).status).toBe(204)
+        expect(await (await revoke(owner)).json()).toMatchObject({ words: { id: 'not_found.token' } })
         expect((await revoke(owner)).status).toBe(404)
         // The token was named in capitals: the event keeps its id as stored, and its project.
         expect(events).toMatchObject([

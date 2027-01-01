@@ -10,6 +10,7 @@
 import { label, slug } from '@grantgate/config-model'
 import type { Clock, IdGenerator } from '@grantgate/core'
 import { type ConfigStore, isSlugClash, type ProjectRow } from '@grantgate/db'
+import { said, type Words } from '@grantgate/words'
 import { type Context, Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { z } from 'zod'
@@ -57,12 +58,13 @@ const createBody = z.strictObject({ slug, name: label })
 /** One change at a time. */
 const changeBody = z.union([z.strictObject({ name: label }), z.strictObject({ archived: z.boolean() })])
 
-const smallBody = (detail: string) =>
+const smallBody = (answer: { title: string; detail: string; words: Words }) =>
     bodyLimit({
         maxSize: 4 * 1024,
-        onError: (c) =>
-            problem(c, { status: 413, code: 'request.too_large', title: 'Body too large', detail })
+        onError: (c) => problem(c, { status: 413, code: 'request.too_large', ...answer })
     })
+
+const TOO_LARGE = 'Body too large'
 
 const detailOf = ({ id, slug, name, archived, publishedRevisionId }: ProjectRow) =>
     ({ id, slug, name, archived, publishedRevisionId }) satisfies z.infer<typeof api.projectDetail>
@@ -92,8 +94,11 @@ export function projectRoutes({
                   response: problem(c, {
                       status: 404,
                       code: 'not_found',
-                      title: 'Project not found',
-                      detail: `There is no project ${ref} in this organization.`
+                      ...said('not_found.config_project', {
+                          params: { ref },
+                          title: 'Project not found',
+                          detail: `There is no project ${ref} in this organization.`
+                      })
                   })
               }
     }
@@ -104,20 +109,24 @@ export function projectRoutes({
         if (!project.ok) return project
         const access = await inProject(project.access, roles, project.project.id, clock.now())
 
-        return access.permissions.has('project.configure')
-            ? project
-            : {
-                  ok: false as const,
-                  response: forbidden(
-                      c,
-                      'project.configure',
-                      `Your roles in this organization and in project ${project.project.slug} cannot change it. Ask a project admin for the builder role.`
-                  )
-              }
+        if (access.permissions.has('project.configure')) return project
+
+        const { detail, words } = said('auth.forbidden.configure_project', {
+            params: { project: project.project.slug },
+            title: 'Needs project.configure',
+            detail: `Your roles in this organization and in project ${project.project.slug} cannot change it. Ask a project admin for the builder role.`
+        })
+
+        return { ok: false as const, response: forbidden(c, 'project.configure', detail, words) }
     }
 
     app.post('/', describe(api.createProject, createBody))
-    app.post('/', smallBody('Send only {"slug": "…", "name": "…"}.'), async (c) => {
+    const newBody = said('request.too_large.project_new', {
+        title: TOO_LARGE,
+        detail: 'Send only {"slug": "…", "name": "…"}.'
+    })
+
+    app.post('/', smallBody(newBody), async (c) => {
         const allowed = await orgAccess(c, auth)
 
         if (!allowed.ok) {
@@ -127,7 +136,12 @@ export function projectRoutes({
         const { orgId, permissions, session } = allowed.access
 
         if (!permissions.has('project.create')) {
-            return forbidden(c, 'project.create', 'Your role in this organization cannot create projects.')
+            const { detail, words } = said('auth.forbidden.create_project', {
+                title: 'Needs project.create',
+                detail: 'Your role in this organization cannot create projects.'
+            })
+
+            return forbidden(c, 'project.create', detail, words)
         }
 
         const body = await readBody(c, createBody)
@@ -136,8 +150,10 @@ export function projectRoutes({
             return problem(c, {
                 status: 422,
                 code: 'validation.failed',
-                title: 'The project is not valid',
-                detail: 'The slug is lowercase letters, digits and dashes (such as web-app), and the name is 1 to 60 characters on one line.',
+                ...said('validation.failed.project', {
+                    title: 'The project is not valid',
+                    detail: 'The slug is lowercase letters, digits and dashes (such as web-app), and the name is 1 to 60 characters on one line.'
+                }),
                 errors: body.issues
             })
         }
@@ -164,8 +180,11 @@ export function projectRoutes({
                 return problem(c, {
                     status: 409,
                     code: 'project.slug_taken',
-                    title: 'Slug taken',
-                    detail: `This organization already has a project ${body.value.slug}. Choose another slug.`
+                    ...said('project.slug_taken.create', {
+                        params: { slug: body.value.slug },
+                        title: 'Slug taken',
+                        detail: `This organization already has a project ${body.value.slug}. Choose another slug.`
+                    })
                 })
             }
 
@@ -220,7 +239,12 @@ export function projectRoutes({
     })
 
     app.patch('/:project', describe(api.changeProject, changeBody))
-    app.patch('/:project', smallBody('Send only {"name": "…"} or {"archived": true}.'), async (c) => {
+    const changeAsked = said('request.too_large.project_change', {
+        title: TOO_LARGE,
+        detail: 'Send only {"name": "…"} or {"archived": true}.'
+    })
+
+    app.patch('/:project', smallBody(changeAsked), async (c) => {
         const before = await configurable(c)
         if (!before.ok) return before.response
         const body = await readBody(c, changeBody)
@@ -229,8 +253,10 @@ export function projectRoutes({
             return problem(c, {
                 status: 422,
                 code: 'validation.failed',
-                title: 'The change is not valid',
-                detail: 'Send {"name": "…"} (1 to 60 characters on one line), or {"archived": true} or {"archived": false}, one at a time. The slug does not change.',
+                ...said('validation.failed.project_change', {
+                    title: 'The change is not valid',
+                    detail: 'Send {"name": "…"} (1 to 60 characters on one line), or {"archived": true} or {"archived": false}, one at a time. The slug does not change.'
+                }),
                 errors: body.issues
             })
         }
@@ -269,8 +295,11 @@ export function projectRoutes({
             return problem(c, {
                 status: 409,
                 code: 'project.name_from_config',
-                title: 'The configuration names this project',
-                detail: `Project ${project.slug} is published, so its name is the one its configuration gives it. Change project.name in the draft and publish it.`
+                ...said('project.name_from_config', {
+                    params: { project: project.slug },
+                    title: 'The configuration names this project',
+                    detail: `Project ${project.slug} is published, so its name is the one its configuration gives it. Change project.name in the draft and publish it.`
+                })
             })
         }
 
