@@ -75,7 +75,8 @@ const githubOperations = [
     'installations',
     'repositories',
     'list',
-    'workflow'
+    'workflow',
+    'sign_in'
 ] as const
 
 /** The types a field of a document may have to be. */
@@ -1598,5 +1599,48 @@ export const SAYINGS = {
     'connection_check.http.base_url': { fields: message, params: {} },
     'connection_check.http.busy': { fields: message, params: { host: 'string', status: 'number' } },
     'connection_check.http.redirect': { fields: message, params: { host: 'string', status: 'number' } },
-    'connection_check.http.answers': { fields: message, params: { host: 'string', status: 'number' } }
+    'connection_check.http.answers': { fields: message, params: { host: 'string', status: 'number' } },
+    // What a test of a GitHub connection finds
+    'github.test.check_url': { fields: hint, params: {} },
+    'github.test.check_app': { fields: hint, params: {} },
+    'github.test.try_again': { fields: hint, params: {} },
+    'github.test.token_times': { fields: advised, params: {} },
+    'github.test.credentials': { fields: advised, params: {} },
+    'github.test.unasked': { fields: message, params: { permissions: 'list' } },
+    'github.test.approve': { fields: message, params: { names: 'list', permissions: 'list' } },
+    'github.test.approve_more': {
+        fields: message,
+        params: { names: 'list', more: 'number', permissions: 'list' }
+    },
+    'github.test.not_given': { fields: message, params: { names: 'list', permissions: 'list' } },
+    'github.test.not_given_more': {
+        fields: message,
+        params: { names: 'list', more: 'number', permissions: 'list' }
+    },
+    'github.test.unsaid': { fields: message, params: { names: 'list' } },
+    'github.test.unsaid_more': {
+        fields: message,
+        params: { names: 'list', more: 'number' }
+    },
+    'github.test.enterprise_only': { fields: message, params: {} },
+    'github.test.may_run': { fields: message, params: {} },
+    'github.test.signs_in_as': { fields: message, params: { name: 'string' } },
+    'github.test.signs_in': { fields: message, params: {} },
+    'github.test.installed': { fields: message, params: { names: 'list' } },
+    'github.test.installed_more': {
+        fields: message,
+        params: { names: 'list', more: 'number' }
+    },
+    'github.test.suspended_everywhere': { fields: message, params: { names: 'list' } },
+    'github.test.suspended_everywhere_more': {
+        fields: message,
+        params: { names: 'list', more: 'number' }
+    },
+    'github.test.nowhere': { fields: message, params: {} },
+    'github.test.suspended': { fields: message, params: { names: 'list' } },
+    'github.test.suspended_more': {
+        fields: message,
+        params: { names: 'list', more: 'number' }
+    },
+    'github.test.no_webhook_secret': { fields: message, params: {} }
 } as const satisfies Record<string, Saying>

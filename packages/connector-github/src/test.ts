@@ -10,9 +10,10 @@ import {
     ConnectorError,
     checkFailure,
     checkSaid,
-    type HealthCheck
+    type HealthCheck,
+    said
 } from '@grantgate/connector-sdk'
-import { GitHubClient, githubError, holdsRepositories } from './client.ts'
+import { GitHubClient, githubError, holdsRepositories, type Operation } from './client.ts'
 
 /** GitHub's answer when the JWT's times are off, not its key: the fix is the server's clock. */
 const CLOCK = /\b(iat|exp)\b|issued at|expiration time/i
@@ -23,37 +24,45 @@ function refused(id: string, error: ConnectorError): HealthCheck {
 }
 
 /** What to do about an answer, by its status, where GitHub's own text does not say. */
-function hintFor(status: number): string {
+function hintFor(status: number) {
     if (status === 404) {
-        return 'Check the API URL: leave it empty for github.com; for GitHub Enterprise Server it ends in /api/v3.'
+        return said('github.test.check_url', {
+            hint: 'Check the API URL: leave it empty for github.com; for GitHub Enterprise Server it ends in /api/v3.'
+        })
     }
 
     if (status === 403) {
-        return 'Check that the App is not suspended, and that its settings page shows this Client ID.'
+        return said('github.test.check_app', {
+            hint: 'Check that the App is not suspended, and that its settings page shows this Client ID.'
+        })
     }
 
-    return 'GitHub did not answer as it should: test again in a few minutes.'
+    return said('github.test.try_again', {
+        hint: 'GitHub did not answer as it should: test again in a few minutes.'
+    })
 }
 
-async function answerError(ctx: ConnectorContext, response: Response, operation: string) {
+const SIGNING_IN: Operation = { text: 'Signing in as the GitHub App', of: 'sign_in' }
+const LISTING: Operation = { text: 'Listing the GitHub App installations', of: 'installations' }
+
+async function answerError(ctx: ConnectorContext, response: Response, operation: Operation) {
     const error = await githubError(response, operation, {
         now: ctx.clock.now(),
-        hint: hintFor(response.status)
+        ...hintFor(response.status)
     })
 
     if (response.status === 401) {
-        const provider = error.options.providerMessage ?? ''
+        const { message, hint, words } = CLOCK.test(error.options.providerMessage ?? '')
+            ? said('github.test.token_times', {
+                  message: 'GitHub refused the App token’s times.',
+                  hint: 'Set the Grant server’s clock right (NTP): the token is signed with its time.'
+              })
+            : said('github.test.credentials', {
+                  message: 'GitHub refused the App credentials.',
+                  hint: 'Check the Client ID, and paste a current private key from the App’s settings page.'
+              })
 
-        return error.amended(
-            {
-                hint: CLOCK.test(provider)
-                    ? 'Set the Grant server’s clock right (NTP): the token is signed with its time.'
-                    : 'Check the Client ID, and paste a current private key from the App’s settings page.'
-            },
-            CLOCK.test(provider)
-                ? 'GitHub refused the App token’s times.'
-                : 'GitHub refused the App credentials.'
-        )
+        return error.amended({ hint, words }, message)
     }
 
     return error
@@ -71,8 +80,32 @@ const PER_PAGE = 100
 const MAX_PAGES = 10
 
 /** Names in a sentence: the first ten, and how many more. */
+const NAMED = 10
 const listed = (names: string[]) =>
-    names.length > 10 ? `${names.slice(0, 10).join(', ')} and ${names.length - 10} more` : names.join(', ')
+    names.length > NAMED
+        ? `${names.slice(0, NAMED).join(', ')} and ${names.length - NAMED} more`
+        : names.join(', ')
+/**
+ * A sentence that says `listed(names)`, named with the names it holds. One that leaves some unnamed has an id of
+ * its own, which says how many.
+ */
+function naming(
+    what: 'approve' | 'not_given' | 'unsaid' | 'installed' | 'suspended_everywhere' | 'suspended',
+    names: string[],
+    message: string,
+    permissions?: string[]
+) {
+    const more = names.length - NAMED
+    const id = `github.test.${what}${more > 0 ? '_more' : ''}`
+    const params = {
+        names: names.slice(0, NAMED),
+        ...(more > 0 && { more }),
+        ...(permissions && { permissions })
+    }
+
+    // The registry has each of these, with what is passed here.
+    return said(id as 'github.test.installed', { params: params as never, message })
+}
 
 /** An account's name, whatever kind it is: users and organizations have a login, enterprises a slug. */
 const accountName = (account: { login?: unknown; slug?: unknown; name?: unknown } | null | undefined) =>
@@ -84,8 +117,8 @@ const accountName = (account: { login?: unknown; slug?: unknown; name?: unknown 
  * one, and a repository's metadata is read for its default branch.
  */
 const NEEDED = [
-    { name: 'actions', level: 'write', said: 'Actions: Read and write' },
-    { name: 'metadata', level: 'read', said: 'Metadata: Read-only' }
+    { name: 'actions', level: 'write', asked: 'Actions: Read and write' },
+    { name: 'metadata', level: 'read', asked: 'Metadata: Read-only' }
 ]
 const LEVELS: Record<string, number> = { read: 1, write: 2, admin: 3 }
 
@@ -96,7 +129,7 @@ function missing(permissions: unknown): string[] | undefined {
     const given = permissions as Record<string, unknown>
     const rank = (level: unknown) => LEVELS[String(level)] ?? 0
 
-    return NEEDED.filter(({ name, level }) => !(rank(given[name]) >= rank(level))).map(({ said }) => said)
+    return NEEDED.filter(({ name, level }) => !(rank(given[name]) >= rank(level))).map(({ asked }) => asked)
 }
 
 /**
@@ -111,7 +144,10 @@ function permissionChecks(app: unknown, installations: Installation[]): HealthCh
             {
                 id: 'permissions',
                 status: 'fail',
-                message: `The App does not ask for ${listed(unasked)}, so it cannot run workflows. Give it that in its settings, under Permissions & events > Repository permissions; an owner of each account it is installed on then has to approve the change.`
+                ...said('github.test.unasked', {
+                    params: { permissions: unasked },
+                    message: `The App does not ask for ${listed(unasked)}, so it cannot run workflows. Give it that in its settings, under Permissions & events > Repository permissions; an owner of each account it is installed on then has to approve the change.`
+                })
             }
         ]
     }
@@ -126,16 +162,28 @@ function permissionChecks(app: unknown, installations: Installation[]): HealthCh
     const checks: HealthCheck[] = []
 
     if (behind.length > 0) {
-        const names = listed(behind.map((each) => each.account))
-        const lacked = listed([...new Set(behind.flatMap((each) => each.lacks ?? []))])
+        const accounts = behind.map((each) => each.account)
+        const permissions = [...new Set(behind.flatMap((each) => each.lacks ?? []))]
+        const names = listed(accounts)
+        const lacked = listed(permissions)
 
         checks.push({
             id: 'accept_permissions',
             // Somewhere else it may still run them: then this is a part of the connection, not all of it.
             status: behind.length === judged.length ? 'fail' : 'warn',
-            message: unasked
-                ? `An owner has to approve the App’s new permissions on ${names}, in the request GitHub sent them: until then ${lacked} is not given there, and workflows cannot be run.`
-                : `The App is not given ${lacked} on ${names}, so workflows cannot be run there. Check that the App asks for it, under Permissions & events in its settings, and that an owner there has approved it.`
+            ...(unasked
+                ? naming(
+                      'approve',
+                      accounts,
+                      `An owner has to approve the App’s new permissions on ${names}, in the request GitHub sent them: until then ${lacked} is not given there, and workflows cannot be run.`,
+                      permissions
+                  )
+                : naming(
+                      'not_given',
+                      accounts,
+                      `The App is not given ${lacked} on ${names}, so workflows cannot be run there. Check that the App asks for it, under Permissions & events in its settings, and that an owner there has approved it.`,
+                      permissions
+                  ))
         })
     }
 
@@ -143,7 +191,11 @@ function permissionChecks(app: unknown, installations: Installation[]): HealthCh
         checks.push({
             id: 'permissions',
             status: 'warn',
-            message: `GitHub did not say what the App is given on ${listed(unsaid)}, so Grant could not check that workflows can be run there. Check that the connection’s API URL reaches GitHub directly.`
+            ...naming(
+                'unsaid',
+                unsaid,
+                `GitHub did not say what the App is given on ${listed(unsaid)}, so Grant could not check that workflows can be run there. Check that the connection’s API URL reaches GitHub directly.`
+            )
         })
     }
 
@@ -151,14 +203,18 @@ function permissionChecks(app: unknown, installations: Installation[]): HealthCh
         checks.push({
             id: 'permissions',
             status: 'warn',
-            message:
-                'Grant could not check that workflows can be run: the App is installed only on an enterprise account, which gives it no repositories. Install it on the organization or account that has them.'
+            ...said('github.test.enterprise_only', {
+                message:
+                    'Grant could not check that workflows can be run: the App is installed only on an enterprise account, which gives it no repositories. Install it on the organization or account that has them.'
+            })
         })
     } else if (checks.length === 0 && judged.length > 0) {
         checks.push({
             id: 'permissions',
             status: 'ok',
-            message: 'The App may run workflows where it is installed (Actions: Read and write).'
+            ...said('github.test.may_run', {
+                message: 'The App may run workflows where it is installed (Actions: Read and write).'
+            })
         })
     }
 
@@ -183,11 +239,10 @@ export async function testGitHub(ctx: ConnectorContext): Promise<HealthCheck[]> 
     }
 
     const checks: HealthCheck[] = []
-    const signIn = 'Signing in as the GitHub App'
     let app: Response
 
     try {
-        app = await client.request('/app', { operation: signIn, token: jwt })
+        app = await client.request('/app', { operation: SIGNING_IN.text, token: jwt })
     } catch (error) {
         return [
             error instanceof ConnectorError
@@ -197,7 +252,7 @@ export async function testGitHub(ctx: ConnectorContext): Promise<HealthCheck[]> 
     }
 
     if (!app.ok) {
-        return [refused('sign_in', await answerError(ctx, app, signIn))]
+        return [refused('sign_in', await answerError(ctx, app, SIGNING_IN))]
     }
 
     // A proxy or a stub may answer 200 with anything: only a name is read from it.
@@ -211,10 +266,14 @@ export async function testGitHub(ctx: ConnectorContext): Promise<HealthCheck[]> 
     checks.push({
         id: 'sign_in',
         status: 'ok',
-        message: name ? `Signs in as the GitHub App ${name}.` : 'Signs in as the GitHub App.'
+        ...(name
+            ? said('github.test.signs_in_as', {
+                  params: { name },
+                  message: `Signs in as the GitHub App ${name}.`
+              })
+            : said('github.test.signs_in', { message: 'Signs in as the GitHub App.' }))
     })
 
-    const listing = 'Listing the GitHub App installations'
     // The accounts where the App works now: what each has given it is judged once they are read.
     let working: Installation[] = []
 
@@ -226,7 +285,7 @@ export async function testGitHub(ctx: ConnectorContext): Promise<HealthCheck[]> 
 
         for (let page = 1; page <= MAX_PAGES; page++) {
             const installed = await client.request(`/app/installations?per_page=${PER_PAGE}&page=${page}`, {
-                operation: listing,
+                operation: LISTING.text,
                 token: jwt
             })
 
@@ -252,7 +311,7 @@ export async function testGitHub(ctx: ConnectorContext): Promise<HealthCheck[]> 
             checks.push({
                 id: 'installed',
                 status: 'warn',
-                ...checkSaid(await answerError(ctx, refusedWith, listing))
+                ...checkSaid(await answerError(ctx, refusedWith, LISTING))
             })
         } else {
             working = all.filter((each) => each.suspended_at == null)
@@ -263,19 +322,29 @@ export async function testGitHub(ctx: ConnectorContext): Promise<HealthCheck[]> 
                 .map((each) => accountName(each.account))
 
             if (active.length > 0) {
-                checks.push({ id: 'installed', status: 'ok', message: `Installed on ${listed(active)}.` })
+                checks.push({
+                    id: 'installed',
+                    status: 'ok',
+                    ...naming('installed', active, `Installed on ${listed(active)}.`)
+                })
             } else if (suspended.length > 0) {
                 checks.push({
                     id: 'installed',
                     status: 'warn',
-                    message: `The App is suspended on ${listed(suspended)}: an owner there can unsuspend it under Settings > GitHub Apps.`
+                    ...naming(
+                        'suspended_everywhere',
+                        suspended,
+                        `The App is suspended on ${listed(suspended)}: an owner there can unsuspend it under Settings > GitHub Apps.`
+                    )
                 })
             } else {
                 checks.push({
                     id: 'installed',
                     status: 'warn',
-                    message:
-                        'The App is not installed anywhere yet: install it on the repositories whose workflows Grant runs.'
+                    ...said('github.test.nowhere', {
+                        message:
+                            'The App is not installed anywhere yet: install it on the repositories whose workflows Grant runs.'
+                    })
                 })
             }
 
@@ -283,7 +352,11 @@ export async function testGitHub(ctx: ConnectorContext): Promise<HealthCheck[]> 
                 checks.push({
                     id: 'suspended',
                     status: 'warn',
-                    message: `The App is suspended on ${listed(suspended)}: workflows there cannot be run until it is unsuspended.`
+                    ...naming(
+                        'suspended',
+                        suspended,
+                        `The App is suspended on ${listed(suspended)}: workflows there cannot be run until it is unsuspended.`
+                    )
                 })
             }
         }
@@ -312,8 +385,10 @@ export async function testGitHub(ctx: ConnectorContext): Promise<HealthCheck[]> 
         checks.push({
             id: 'webhook_secret',
             status: 'ok',
-            message:
-                'No webhook secret is set, and none is needed yet: Grant receives no webhooks from GitHub and asks it for a run’s status.'
+            ...said('github.test.no_webhook_secret', {
+                message:
+                    'No webhook secret is set, and none is needed yet: Grant receives no webhooks from GitHub and asks it for a run’s status.'
+            })
         })
     }
 

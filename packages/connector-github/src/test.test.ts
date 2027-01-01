@@ -6,7 +6,8 @@ import {
     createTestContext,
     type FakeGitHub,
     type FakeServer,
-    fakeGitHub
+    fakeGitHub,
+    untold
 } from '@grantgate/connector-sdk/testing'
 import { beforeEach, describe, expect, it } from 'vitest'
 import { GitHubClient } from './client.ts'
@@ -26,7 +27,22 @@ const contextWith = (
         secrets
     })
 
-const test = (ctx: ReturnType<typeof contextWith>) => (github.test as NonNullable<typeof github.test>)(ctx)
+/** The checks as the connector answers them, what names their sentences included. */
+const named = (ctx: ReturnType<typeof contextWith>) => (github.test as NonNullable<typeof github.test>)(ctx)
+/** The same in English alone, once each name is seen to tell nothing that the English does not. */
+const test = async (ctx: ReturnType<typeof contextWith>) =>
+    (await named(ctx)).map(({ words, ...check }) => {
+        const { message } = check
+        if (words) expect(untold({ message, hint: message, words }), message).toEqual([])
+
+        return check
+    })
+/** The id of each check's sentences, its message's first. */
+const ids = async (ctx: ReturnType<typeof contextWith>) =>
+    (await named(ctx)).map(
+        ({ words }) =>
+            words && ('id' in words ? words.id : words.message?.map((each) => 'id' in each && each.id)[0])
+    )
 
 /** What GitHub says of an installation that may run workflows, and the check that reads it. */
 const GRANTED = { actions: 'write', metadata: 'read' }
@@ -160,7 +176,7 @@ describe('testing a GitHub connection', () => {
     })
 
     it('says how to fix the settings, the key, or credentials GitHub refuses', async () => {
-        expect(await test(contextWith({ clientId: '' }))).toEqual([
+        expect(await named(contextWith({ clientId: '' }))).toEqual([
             {
                 id: 'settings',
                 status: 'fail',
@@ -212,6 +228,28 @@ describe('testing a GitHub connection', () => {
         ])
     })
 
+    it('names what each check says, so that a page can say it', async () => {
+        expect(await ids(contextWith())).toEqual([
+            'github.test.signs_in_as',
+            'github.test.installed',
+            'github.test.may_run'
+        ])
+
+        fake = await fakeGitHub({ now: () => now, repos: {} })
+        expect(await ids(contextWith({}, { PRIVATE_KEY: fake.privateKeyPem }))).toEqual([
+            'github.test.signs_in_as',
+            'github.test.nowhere',
+            'github.test.no_webhook_secret'
+        ])
+
+        const refused = await named(contextWith({ clientId: 'Iv1.someoneelse' }))
+
+        expect(refused[0]?.words).toEqual({
+            message: [{ id: 'github.test.credentials' }],
+            hint: [{ id: 'github.test.credentials' }]
+        })
+    })
+
     describe('against answers the fake does not give', () => {
         const STUB = 'https://ghe.example.test/api/v3'
 
@@ -222,15 +260,14 @@ describe('testing a GitHub connection', () => {
                 answers[new URL(request.url).pathname.replace('/api/v3', '')]?.() ??
                 new Response('{}', { status: 404 })
         })
-        const run = (answers: Record<string, () => Response>) =>
-            test(
-                createTestContext({
-                    now,
-                    fakes: [stub(answers)],
-                    connection: { kind: 'github', config: { apiUrl: STUB, clientId: 'Iv1.x' } },
-                    secrets: { PRIVATE_KEY: fake.privateKeyPem, WEBHOOK_SECRET: 'whsec' }
-                })
-            )
+        const answering = (answers: Record<string, () => Response>) =>
+            createTestContext({
+                now,
+                fakes: [stub(answers)],
+                connection: { kind: 'github', config: { apiUrl: STUB, clientId: 'Iv1.x' } },
+                secrets: { PRIVATE_KEY: fake.privateKeyPem, WEBHOOK_SECRET: 'whsec' }
+            })
+        const run = (answers: Record<string, () => Response>) => test(answering(answers))
         const json =
             (body: unknown, status = 200) =>
             () =>
@@ -304,6 +341,41 @@ describe('testing a GitHub connection', () => {
             })
 
             expect(checks.filter(({ id }) => id.includes('permissions'))).toEqual([expected])
+        })
+
+        it('counts the accounts a sentence leaves unnamed', async () => {
+            const installations = Array.from({ length: 12 }, (_, id) => ({
+                id,
+                account: { login: `acme-${id}` },
+                permissions: { metadata: 'read' }
+            }))
+            const checks = await named(
+                createTestContext({
+                    now,
+                    fakes: [
+                        stub({
+                            '/app': json({ name: 'Grant', permissions: GRANTED }),
+                            '/app/installations': json(installations)
+                        })
+                    ],
+                    connection: { kind: 'github', config: { apiUrl: STUB, clientId: 'Iv1.x' } },
+                    secrets: { PRIVATE_KEY: fake.privateKeyPem, WEBHOOK_SECRET: 'whsec' }
+                })
+            )
+            const names = installations.slice(0, 10).map(({ account }) => account.login)
+
+            expect(checks.slice(1).map(({ words }) => words)).toEqual(
+                [
+                    { id: 'github.test.installed_more', params: { names, more: 2 } },
+                    {
+                        id: 'github.test.approve_more',
+                        params: expect.objectContaining({ names, more: 2 })
+                    }
+                ].map((each) => expect.objectContaining({ params: each.params }))
+            )
+            for (const { words, message } of checks) {
+                expect(untold({ message, words }), message).toEqual([])
+            }
         })
 
         it('reads every page of installations before judging', async () => {
@@ -471,7 +543,7 @@ describe('testing a GitHub connection', () => {
             ctx.crypto = { ...ctx.crypto }
             breaks(ctx)
 
-            const checks = await test(ctx)
+            const checks = await named(ctx)
 
             expect(checks.map((check) => check.id)).toEqual([...before, id])
             expect(checks.at(-1)).toEqual({
@@ -511,6 +583,16 @@ describe('testing a GitHub connection', () => {
 
             expect(check).toMatchObject({ id: 'sign_in', status: 'warn' })
             expect(check?.message).toContain('test again in a few minutes')
+        })
+
+        it.each([
+            [404, 'github.test.check_url'],
+            [403, 'github.test.check_app'],
+            [502, 'github.test.try_again']
+        ])('names what to do about an answer of %s', async (status, id) => {
+            const [check] = await named(answering({ '/app': json({ message: 'No.' }, status) }))
+
+            expect(check?.words).toMatchObject({ hint: [{ id }] })
         })
 
         it('says to check the API URL when GitHub does not know the path', async () => {
