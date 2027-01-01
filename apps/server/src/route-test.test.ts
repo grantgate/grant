@@ -189,7 +189,7 @@ describe('trying the routes of a draft', () => {
 
         expect(await tried(asked, { by: member })).toMatchObject({
             http: 403,
-            body: { code: 'auth.forbidden' }
+            body: { code: 'auth.forbidden', words: { id: 'auth.forbidden.configure_routes' } }
         })
         expect((await tried(asked, { by: null })).http).toBe(401)
         expect((await tried(asked, { by: person('owner', { org: ids.next() }) })).http).toBe(404)

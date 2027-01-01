@@ -1166,6 +1166,8 @@ describe('what a test of a connection found, in Thai', () => {
         expect(container.textContent).toContain('GitHub refused it. ')
         expect(container.textContent).not.toContain('Wait for the provider')
         expect(container.textContent).toContain(advice)
+        // The English sentence alone is marked, not the Thai beside it.
+        expect(english()).toContain('GitHub refused it.')
         expect(english()).not.toContain(detail)
     })
 

@@ -536,6 +536,7 @@ describe('an invitation', () => {
             return [response.status, (JSON.parse(text) as { code?: string }).code]
         }
         expect(await refused(member)).toEqual([403, 'auth.forbidden'])
+        expect(await named(await members(member))).toBe('auth.forbidden.members')
         expect(await refused(stranger)).toEqual([403, 'auth.no_organization'])
         expect(await refused({ ...owner, b: browser() })).toEqual([401, 'auth.unauthenticated'])
         expect(await refused(otherMember)).toEqual([403, 'auth.forbidden'])

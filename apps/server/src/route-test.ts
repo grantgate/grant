@@ -112,7 +112,7 @@ export function routeTestRoutes(ports: RouteTestOptions): Hono {
         }),
         async (c) => {
             c.header('cache-control', 'no-store')
-            const configurable = () => configurableProject(c, ports, 'test its routes')
+            const configurable = () => configurableProject(c, ports, 'test its routes', 'routes')
             const before = await configurable()
             if (!before.ok) return before.response
 

@@ -1319,6 +1319,7 @@ export const SAYINGS = {
     // Invitations to an organization
     'request.too_large.invitation': { fields: titled, params: {} },
     'auth.forbidden.invite': { fields: titled, params: {} },
+    'auth.forbidden.members': { fields: titled, params: {} },
     'auth.forbidden.invite_owner': { fields: titled, params: {} },
     'validation.failed.invitation': { fields: titled, params: {} },
     'validation.failed.invitation_token': { fields: titled, params: {} },
@@ -1367,6 +1368,9 @@ export const SAYINGS = {
     'auth.forbidden.access': { fields: titled, params: { project: 'string' } },
     'auth.forbidden.configure_snippets': { fields: titled, params: { project: 'string' } },
     'auth.forbidden.configure_setup': { fields: titled, params: { project: 'string' } },
+    'auth.forbidden.configure_tags': { fields: titled, params: { project: 'string' } },
+    'auth.forbidden.configure_routes': { fields: titled, params: { project: 'string' } },
+    'auth.forbidden.configure_rules': { fields: titled, params: { project: 'string' } },
     'config.no_draft.tried': { fields: titled, params: { project: 'string' } },
     'project.not_published.tried': { fields: titled, params: { project: 'string' } },
     'validation.failed.email': { fields: titled, params: {} },

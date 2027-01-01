@@ -640,7 +640,10 @@ describe('testing the rules of a draft', () => {
         const member = person('member')
         await grant(member, ['deployer'])
 
-        expect(await tried({}, { by: member })).toMatchObject({ http: 403, body: { code: 'auth.forbidden' } })
+        expect(await tried({}, { by: member })).toMatchObject({
+            http: 403,
+            body: { code: 'auth.forbidden', words: { id: 'auth.forbidden.configure_rules' } }
+        })
         expect((await tried({}, { by: null })).http).toBe(401)
         expect((await tried({}, { by: person('owner', { org: ids.next() }) })).http).toBe(404)
         expect((await tried({}, { headers: { origin: 'https://elsewhere.test' } })).http).toBe(403)

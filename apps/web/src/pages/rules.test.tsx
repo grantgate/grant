@@ -353,6 +353,28 @@ describe('the rules page in Thai', () => {
         expect(page()).toContain('หยุดตรวจชั่วคราว')
     })
 
+    it('says why a test failed in Thai, and marks what has no Thai as English', async () => {
+        await chooseLocale('th')
+        const detail = 'Something went wrong on the server. Give your administrator the request id r-1.'
+        const words = { id: 'internal', params: { requestId: 'r-1' } }
+        server.ruleTest = () => answer(500, { code: 'internal', detail, words })
+        await open()
+        await checked()
+
+        expect(page()).toContain('เซิร์ฟเวอร์เกิดข้อผิดพลาด')
+        expect(page()).not.toContain(detail)
+        expect(window.document.querySelector('main [lang="en"]')).toBeNull()
+
+        server.ruleTest = () => answer(500, { code: 'internal', detail: 'It broke.' })
+        const again = [...window.document.querySelectorAll('button')].find(
+            (each) => each.textContent === 'ตรวจหาปัญหาอีกครั้ง'
+        )
+        await press(again)
+        await checked()
+
+        expect(window.document.querySelector('main [lang="en"]')?.textContent).toBe('It broke.')
+    })
+
     it('says the warnings of a test in Thai, one without words marked as English', async () => {
         await chooseLocale('th')
         server.ruleTest = () =>
