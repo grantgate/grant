@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // While what the server says is being given ids: how many sentences each file still writes outside said().
 // A number never rises. A new sentence that a person reads is written inside said(), with an id of the
-// registry (packages/words) and its Thai (apps/web/locales/th/words.json).
+// registry (packages/words) and its Thai (packages/words/locales/th.json).
 
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: the sources under test are written as strings
 
