@@ -9,6 +9,7 @@
 // another space in it, and read for that person the ready tags of that space's projects: read-only, and no
 // more than they may read in Grant.
 
+import { type ChatStrings, type Locale, strings } from '@grantgate/card-model'
 import { connectionRefusal, type ProjectConfig, parseConfig } from '@grantgate/config-model'
 import type { InteractionReply, NormalizedEvent } from '@grantgate/connector-sdk'
 import { type Clock, grantPage } from '@grantgate/core'
@@ -20,9 +21,11 @@ import type {
     ProjectRow,
     ReleaseStore
 } from '@grantgate/db'
+import { spaceLocales } from './chat-locale.ts'
 import { errorFields } from './error-text.ts'
 import { memberAccess, type OrgAuth } from './org-access.ts'
 import { rateLimit } from './rate-limit.ts'
+import { within } from './within.ts'
 
 export type ReadinessReads = Pick<ConfigStore, 'listProjects' | 'listProjectsByChannel' | 'getPublished'> &
     Pick<ConnectionStore, 'getConnection' | 'listConnections'> &
@@ -38,6 +41,8 @@ export interface ReadinessOptions {
     log: { error(fields: object, message: string): void }
     /** How long the reads may take before the answer says they could not be made. */
     readinessTimeoutMs?: number
+    /** How long an answer waits to know its channel's language. */
+    localeTimeoutMs?: number
 }
 
 type Message = Extract<NormalizedEvent, { type: 'interaction.message' }>
@@ -53,13 +58,6 @@ const NOTED = 5
 const MAX_NAME = 80
 /** Under Chat's limit for a message, with what its escaping adds. */
 const MAX_TEXT = 3000
-
-const UNKNOWN =
-    'Grant cannot tell from this message who you are, so it shows releases only in Grant, once you sign in.'
-const NOT_MEMBER =
-    'No member of this organization has your email address. Ask an admin to invite it, then mention me again.'
-const COULD_NOT_CHECK = 'Grant could not check this just now. Ask again in a moment, or open Grant.'
-const CUT = 'Not everything fits here: open Grant for the rest.'
 
 /** What hides, reorders or breaks a line: controls, formats (bidi, zero-width), separators. */
 const HIDDEN = /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/gu
@@ -78,41 +76,10 @@ const short = (text: string) => {
     return cut.replace(LINKING, '$&\u200B')
 }
 
-/** The first few of `all`, and that there are more. */
-const some = (all: readonly string[]) =>
-    `${all.slice(0, NOTED).join(', ')}${all.length > NOTED ? ` and ${all.length - NOTED} more` : ''}`
-
-function age(since: Date, now: Date) {
-    const minutes = Math.max(0, Math.floor((now.getTime() - since.getTime()) / 60_000))
-
-    if (minutes < 1) return 'just now'
-    if (minutes < 60) return `${minutes} min ago`
-    if (minutes < 48 * 60) return `${Math.floor(minutes / 60)} h ago`
-
-    return `${Math.floor(minutes / (24 * 60))} days ago`
-}
-
-/** Within `ms` and before `signal` aborts, or undefined; `late` then tells the work to stop. */
-async function within<T>(
-    ms: number,
-    signal: AbortSignal,
-    work: (late: () => boolean) => Promise<T>
-): Promise<T | undefined> {
-    const stop = AbortSignal.any([signal, AbortSignal.timeout(ms)])
-
-    if (stop.aborted) return undefined
-
-    const given = new Promise<undefined>((resolve) => {
-        stop.addEventListener('abort', () => resolve(undefined), { once: true })
-    })
-
-    return await Promise.race([work(() => stop.aborted), given])
-}
-
 /** The blocks that fit beside `notes`, which are always said, and whether some were left out. */
-function fitted(blocks: readonly string[], notes: readonly string[]) {
+function fitted(blocks: readonly string[], notes: readonly string[], cutNote: string) {
     const kept: string[] = []
-    let left = MAX_TEXT - [...notes, CUT].join('\n\n').length
+    let left = MAX_TEXT - [...notes, cutNote].join('\n\n').length
 
     for (const block of blocks) {
         left -= block.length + 2
@@ -122,7 +89,7 @@ function fitted(blocks: readonly string[], notes: readonly string[]) {
 
     const cut = kept.length < blocks.length
 
-    return { text: [...kept, ...(cut ? [CUT] : []), ...notes].join('\n\n'), cut }
+    return { text: [...kept, ...(cut ? [cutNote] : []), ...notes].join('\n\n'), cut }
 }
 
 /** What a member is told. Reads only. */
@@ -131,7 +98,8 @@ async function report(
     connection: InboundConnection,
     space: string | undefined,
     mayFixConnections: boolean,
-    late: () => boolean
+    late: () => boolean,
+    t: ChatStrings['message']
 ) {
     const scope = { orgId: connection.orgId }
     // Of a space, only the projects with a channel to it are read: the limit is on those.
@@ -198,15 +166,16 @@ async function report(
 
             const lines = ready.slice(0, RELEASES).map((release) => {
                 const type = config.releaseTypes.find(({ id }) => id === release.releaseTypeId)
-                const since = age(release.readyAt ?? release.createdAt, clock.now())
+                const waited = clock.now().getTime() - (release.readyAt ?? release.createdAt).getTime()
+                const since = t.age(Math.max(0, Math.floor(waited / 60_000)))
 
                 return `• ${short(release.tag)} (${short(type?.name ?? release.releaseTypeId)}, ${since})`
             })
 
             const block = [
                 short(project.name),
-                ...(lines.length > 0 ? lines : ['Nothing is ready.']),
-                ...(ready.length > RELEASES ? ['More are ready in Grant.'] : [])
+                ...(lines.length > 0 ? lines : [t.nothingReady]),
+                ...(ready.length > RELEASES ? [t.moreReady] : [])
             ]
 
             posting.push({ project, block: block.join('\n'), idle: ready.length === 0 })
@@ -227,30 +196,20 @@ async function report(
     const uncertain = unchecked.length > 0 || projects.length > LOOKED_AT
 
     if (shown.length === 0 && !uncertain) {
-        const left =
-            allowed.length < projects.length
-                ? 'archived projects, and those that may not use this connection, are left out'
-                : 'archived projects are left out'
+        const someMayNot = allowed.length < projects.length
 
-        notes.push(
-            space === undefined
-                ? `No project has a published configuration yet (${left}).`
-                : `No project posts cards to this space through this connection (${left}). To see its releases here, add this space as a channel in a project’s configuration, and use it in a route or as the default channel.`
-        )
+        notes.push(space === undefined ? t.noProject(someMayNot) : t.noProjectHere(someMayNot))
     }
     if (rest.length > 0) {
-        const one = rest.length === 1
+        notes.push(rest.every(({ idle }) => idle) ? t.restIdle(rest.length) : t.restNotShown(rest.length))
+    }
+    if (projects.length > LOOKED_AT) notes.push(t.onlyFirst(LOOKED_AT))
+    if (unchecked.length > 0) {
+        const names = unchecked.slice(0, NOTED).join(', ')
+        const more = unchecked.length - NOTED
 
-        notes.push(
-            rest.every(({ idle }) => idle)
-                ? `Nothing is ready in ${rest.length} more ${one ? 'project' : 'projects'}.`
-                : `${rest.length} more ${one ? 'project is' : 'projects are'} not shown here: open Grant.`
-        )
+        notes.push(t.couldNotCheckThese(more > 0 ? t.andMore(names, more) : names))
     }
-    if (projects.length > LOOKED_AT) {
-        notes.push(`Only the first ${LOOKED_AT} projects were checked: open Grant for the others.`)
-    }
-    if (unchecked.length > 0) notes.push(`Could not check: ${some(unchecked)}. Ask again, or open Grant.`)
 
     let unlisted = false
 
@@ -261,25 +220,18 @@ async function report(
             const failing = (await store.listConnections(scope)).filter(({ status }) => status === 'error')
 
             notes.push(
-                ...failing
-                    .slice(0, NOTED)
-                    .map(
-                        ({ name }) =>
-                            `Connection “${short(name)}” has a failing check. Open Connections in Grant to fix it.`
-                    ),
-                ...(failing.length > NOTED
-                    ? [`More connections have failing checks: ${failing.length - NOTED}.`]
-                    : [])
+                ...failing.slice(0, NOTED).map(({ name }) => t.failingConnection(short(name))),
+                ...(failing.length > NOTED ? [t.moreFailing(failing.length - NOTED)] : [])
             )
         } catch (error) {
             log.error({ connectionId: connection.id, ...errorFields(error) }, 'could not list connections')
-            notes.push('Could not check the connections.')
+            notes.push(t.connectionsUnread)
             unlisted = true
         }
     }
 
     const blocks = shown.map(({ block }) => block)
-    const { text, cut } = fitted(blocks.length > 0 ? ['Ready to release', ...blocks] : [], notes)
+    const { text, cut } = fitted(blocks.length > 0 ? [t.readyHeading, ...blocks] : [], notes, t.cut)
     const whole = !cut && rest.length === 0 && !uncertain && !unlisted
 
     // The one project of the answer, where the answer is all about it.
@@ -287,7 +239,10 @@ async function report(
 }
 
 /** Answers messages of one process: it counts how often each person asks. */
-export function readiness(options: ReadinessOptions) {
+export function readiness(
+    options: ReadinessOptions,
+    spaces = spaceLocales(options.store, options.clock, options.localeTimeoutMs)
+) {
     const { store, auth, clock, log } = options
     const asked = rateLimit({ max: ASKED_PER_MINUTE, windowMs: 60_000, clock })
 
@@ -297,26 +252,46 @@ export function readiness(options: ReadinessOptions) {
         signal: AbortSignal
     ): Promise<InteractionReply> => {
         const { actor, channel } = event.context
+        const ms = options.readinessTimeoutMs ?? TIMEOUT_MS
+        // That of the space, whoever asks: in a direct message there is no channel to take it from.
+        const space = event.direct ? undefined : channel
         const linked = { baseUrl: options.baseUrl, orgId: connection.orgId }
-        const all = { label: 'Open Grant', url: grantPage(linked, '/projects') }
+        const projects = grantPage(linked, '/projects')
+        // English until the space has been read: an answer given before that knows of no channel.
+        let locale: Locale = 'en'
+        const t = () => strings(locale).chat.message
         // In a direct message there is only the person, and no space to tell the projects by.
-        const say = (text: string, link: { label: string; url: string } = all): InteractionReply => ({
+        const say = (text: string, link = { label: t().openGrant, url: projects }): InteractionReply => ({
             kind: event.direct ? 'message' : 'ephemeral',
             text,
+            ...(locale !== 'en' && { locale }),
             link
         })
 
-        // The proof could not be looked at: asking again may do, where signing in would not be the answer.
-        if (actor.identityUnavailable) return say(COULD_NOT_CHECK)
-        if (!actor.identityProven || !actor.emailAuthoritative || !actor.email) {
-            return say(actor.identityHint ? `${UNKNOWN} ${actor.identityHint}` : UNKNOWN)
-        }
-        if (!asked.take(`${connection.id}|${actor.externalId}`)) return say('Ask again in a minute.')
+        const email =
+            !actor.identityUnavailable && actor.identityProven && actor.emailAuthoritative
+                ? actor.email
+                : undefined
 
-        const email = actor.email
+        if (email && !asked.take(`${connection.id}|${actor.externalId}`)) {
+            // Past the limit nothing is read, for the language either.
+            locale = spaces.kept(connection, space)
+            return say(t().askAgain)
+        }
+
+        // Read first, so that whatever is said after it, a failure too, is said in it.
+        locale = await spaces.of(connection, space, signal)
+
+        // The proof could not be looked at: asking again may do, where signing in would not be the answer.
+        if (actor.identityUnavailable) return say(t().couldNotCheck)
+        if (!email) {
+            const { identity } = strings(locale).chat
+            const hint = actor.identityHintKind ? identity[actor.identityHintKind] : actor.identityHint
+
+            return say(hint ? `${t().unknownPerson} ${hint}` : t().unknownPerson)
+        }
 
         try {
-            const ms = options.readinessTimeoutMs ?? TIMEOUT_MS
             const answer = await within(ms, signal, async (late) => {
                 const userId = await store.memberByVerifiedEmail({ orgId: connection.orgId }, email)
 
@@ -326,14 +301,15 @@ export function readiness(options: ReadinessOptions) {
                 const member = userId && (await memberAccess(auth, userId, connection.orgId))
 
                 if (late()) return undefined
-                if (!member) return say(NOT_MEMBER)
+                if (!member) return say(t().notMember)
 
                 const found = await report(
                     options,
                     connection,
                     event.direct ? undefined : (channel ?? ''),
                     member.permissions.has('org.connections.manage'),
-                    late
+                    late,
+                    t()
                 )
 
                 if (!found) return undefined
@@ -344,22 +320,22 @@ export function readiness(options: ReadinessOptions) {
                     text,
                     only
                         ? {
-                              label: 'Open releases',
+                              label: t().openReleases,
                               // By id: a slug would name another project to who is in another organization.
                               url: grantPage(linked, `/projects/${encodeURIComponent(only.id)}/releases`)
                           }
-                        : all
+                        : undefined
                 )
             })
 
             if (answer) return answer
             log.error({ connectionId: connection.id }, 'could not answer a message in time')
 
-            return say(COULD_NOT_CHECK)
+            return say(t().couldNotCheck)
         } catch (error) {
             log.error({ connectionId: connection.id, ...errorFields(error) }, 'could not answer a message')
 
-            return say(COULD_NOT_CHECK)
+            return say(t().couldNotCheck)
         }
     }
 }

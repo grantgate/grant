@@ -81,7 +81,15 @@ interface Project {
 /** A published project whose route posts to `spaces`, or with channels nothing routes to. */
 async function project(
     slug: string,
-    { name = slug, spaces = [SPACE], type = 'Web', via = connection.id, org = orgId, routed = true } = {}
+    {
+        name = slug,
+        spaces = [SPACE],
+        type = 'Web',
+        via = connection.id,
+        org = orgId,
+        routed = true,
+        locale = 'en'
+    } = {}
 ): Promise<Project> {
     const id = ids.next()
 
@@ -98,7 +106,8 @@ async function project(
                 id: `chat-${at}`,
                 kind: 'google_chat',
                 connection: via,
-                target
+                target,
+                locale
             })),
             routing:
                 routed && spaces.length > 0
@@ -151,6 +160,7 @@ interface Asked {
     direct?: boolean
     space?: string
     user?: string
+    hint?: 'noEmail' | 'audienceNotAllowed'
 }
 
 const options = (patch: Partial<ReadinessOptions> = {}): ReadinessOptions => ({
@@ -169,7 +179,8 @@ const message = ({
     unavailable,
     direct,
     space = SPACE,
-    user = '1'
+    user = '1',
+    hint
 }: Asked) =>
     ({
         type: 'interaction.message',
@@ -185,7 +196,8 @@ const message = ({
                 emailVerified: proven,
                 identityProven: proven,
                 ...(authoritative && { emailAuthoritative: true as const }),
-                ...(unavailable && { identityUnavailable: true as const })
+                ...(unavailable && { identityUnavailable: true as const }),
+                ...(hint && { identityHintKind: hint, identityHint: 'The hint in English.' })
             },
             requestSigned: false,
             channel: space
@@ -555,7 +567,8 @@ describe('what could not be read', () => {
         expect(errors).toEqual([{ connectionId: connection.id }])
         release(alex)
         await new Promise((resolve) => setImmediate(resolve))
-        expect(getPublished).not.toHaveBeenCalled()
+        // Once, for the language of the space: the report reads nothing after its time.
+        expect(getPublished).toHaveBeenCalledTimes(1)
     })
 
     it('stops with the request, and starts no read after it', async () => {
@@ -589,6 +602,88 @@ describe('what could not be read', () => {
 
         expect(text).toContain('could not check this just now')
         expect(memberByVerifiedEmail).not.toHaveBeenCalled()
+    })
+})
+
+describe('a space whose channels are Thai', () => {
+    it('is answered in Thai, and a direct message with the app in English', async () => {
+        const web = await project('web', { name: 'Web app', locale: 'th' })
+
+        await release(web, 'v1.1.0', { minutes: 130 })
+
+        expect(await ask()).toEqual({
+            kind: 'ephemeral',
+            locale: 'th',
+            text: ['พร้อมปล่อย', ['Web app', '• v1.1.0 (Web, 2 ชม. ที่แล้ว)'].join('\n')].join('\n\n'),
+            link: { label: 'เปิดรายการ Release', url: expect.any(String) }
+        })
+        expect((await ask({ direct: true, space: 'spaces/DM1' })).text).toContain('Ready to release')
+    })
+
+    it('tells a stranger in Thai too, and no more than in English', async () => {
+        await release(await project('web', { name: 'Secret name', locale: 'th' }), 'v1.0.0')
+
+        const answer = await ask({ email: 'eve@acme.test', user: 'eve@acme.test' })
+
+        expect(answer).toMatchObject({
+            locale: 'th',
+            text: 'ไม่มีสมาชิกในองค์กรนี้ที่ใช้อีเมลของคุณ ขอให้ผู้ดูแลองค์กรเชิญอีเมลนี้ก่อน แล้ว mention อีกครั้ง',
+            link: { label: 'เปิด Grant' }
+        })
+        expect((await ask({ proven: false })).text).toMatch(/^ข้อความนี้ไม่ได้บอก Grant ว่าคุณเป็นใคร/)
+        // The connector's hint is said in the channel's language by which hint it is.
+        const hinted = await ask({ proven: false, hint: 'noEmail' })
+        expect(hinted.text).toContain('Google Chat ไม่ได้ส่งอีเมลมาด้วย')
+        expect(hinted.text).not.toContain('The hint in English.')
+    })
+
+    const COULD_NOT = 'ตอนนี้ Grant ตรวจสอบไม่ได้ ถามอีกครั้งในอีกสักครู่ หรือเปิด Grant'
+
+    it('is told in Thai that Grant could not check, whatever kept it from it', async () => {
+        await project('web', { locale: 'th' })
+        const answering = (patch: Partial<ReadinessOptions['store']>, readinessTimeoutMs?: number) =>
+            readiness(
+                options({
+                    store: { ...store, ...patch },
+                    ...(readinessTimeoutMs && { readinessTimeoutMs })
+                })
+            )
+        const fails = async () => {
+            throw new Error('The database is away.')
+        }
+
+        expect((await ask({ unavailable: true })).text).toBe(COULD_NOT)
+        expect((await ask({}, answering({ memberByVerifiedEmail: fails }))).text).toBe(COULD_NOT)
+        expect(
+            (await ask({}, answering({ memberByVerifiedEmail: () => new Promise(() => {}) }, 20))).text
+        ).toBe(COULD_NOT)
+        // Without the store there is no channel to know of, and still an answer.
+        expect((await ask({}, answering({ listProjectsByChannel: fails }))).text).toBe(
+            'Grant could not check this just now. Ask again in a moment, or open Grant.'
+        )
+    })
+
+    it('is told in Thai to ask again, from what was read already and nothing more', async () => {
+        await project('web', { locale: 'th' })
+        const listProjectsByChannel = vi.fn(store.listProjectsByChannel)
+        const answer = readiness(options({ store: { ...store, listProjectsByChannel } }))
+        const again = 'ถามใหม่ในอีกหนึ่งนาที'
+
+        for (let n = 0; n < 10; n++) await ask({}, answer)
+        const before = listProjectsByChannel.mock.calls.length
+
+        expect(await ask({}, answer)).toMatchObject({ locale: 'th', text: again })
+        expect(listProjectsByChannel).toHaveBeenCalledTimes(before)
+        // Of a space that has not been read, nothing is read for a person past the limit.
+        expect((await ask({ space: 'spaces/BBBB' }, answer)).text).toBe('Ask again in a minute.')
+        expect(listProjectsByChannel).toHaveBeenCalledTimes(before)
+    })
+
+    it('is answered in English where its channels differ', async () => {
+        await project('web', { locale: 'th' })
+        await project('api', { locale: 'en' })
+
+        expect((await ask()).text).toContain('Nothing is ready.')
     })
 })
 

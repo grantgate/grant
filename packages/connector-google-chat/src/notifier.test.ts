@@ -1084,6 +1084,24 @@ describe('reply', () => {
         expect(labelled('\u200B\u202E\u2028 ')).toBe('Open Grant')
     })
 
+    it('adds its own words to a reply in the reply’s language', async () => {
+        const { notifier } = await setup({
+            config: { signer: 'chat@system.gserviceaccount.com', audiences: ['123456789012'] }
+        })
+        for (const kind of ['message', 'ephemeral'] as const) {
+            const replied = (url: string) =>
+                notifier.reply(
+                    { kind, text: 'ยืนยันใน Grant', locale: 'th', link: { label: '\u200B', url } },
+                    context
+                ).body
+
+            expect(JSON.stringify(replied('javascript:alert(1)')), kind).toContain(
+                'ยืนยันใน Grant  \\nไม่มีลิงก์ เพราะ GRANT_BASE_URL ไม่ใช่ที่อยู่แบบ https ให้ผู้ดูแลระบบ Grant แก้'
+            )
+            expect(JSON.stringify(replied('https://grant.example.com/l/abc')), kind).toContain('เปิด Grant')
+        }
+    })
+
     it('leaves out a reply link that is not a plain https URL, and says why there is none', async () => {
         const { ctx, notifier } = await setup({
             config: { signer: 'chat@system.gserviceaccount.com', audiences: ['123456789012'] }

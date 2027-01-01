@@ -2,7 +2,7 @@
 // The connector contract (.plan/11 §5–§9). Connectors see Grant only through these types: they never
 // import core, db or auth, and every HTTP call goes through `ctx.http`.
 
-import type { ButtonPayload, CardDocument, CardIssue } from '@grantgate/card-model'
+import type { ButtonPayload, CardDocument, CardIssue, Locale } from '@grantgate/card-model'
 import type { ChannelMode, ExecutorKind, NotifierKind, ResultMode, SourceKind } from '@grantgate/config-model'
 import type { Joined, Words } from '@grantgate/words'
 
@@ -561,6 +561,8 @@ export interface ChatActor {
      * administrator checks, in Grant's own words, for the person who asked.
      */
     identityHint?: string
+    /** Which hint `identityHint` is, for an answer in another language. */
+    identityHintKind?: 'noEmail' | 'audienceNotAllowed'
     /** Never used for authorization. */
     displayName?: string
 }
@@ -634,9 +636,9 @@ export interface RenderedMessage {
 
 export type InteractionReply =
     | { kind: 'replace_card'; card: CardDocument }
-    /** Only the actor sees it. */
-    | { kind: 'ephemeral'; text: string; link?: ReplyLink }
-    | { kind: 'message'; text: string; link?: ReplyLink }
+    /** Only the actor sees it. `locale` is that of `text`, for what the platform's connector adds to it. */
+    | { kind: 'ephemeral'; text: string; link?: ReplyLink; locale?: Locale }
+    | { kind: 'message'; text: string; link?: ReplyLink; locale?: Locale }
     | { kind: 'ack' }
 
 /** A link after a reply's text, such as the signed confirm link: sent as it is, never escaped as text. */

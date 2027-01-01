@@ -6,8 +6,10 @@ import {
     type ButtonPayload,
     type CardDocument,
     chatAnswerText,
+    type Locale,
     renderGoogleChat,
-    sanitizeValue
+    sanitizeValue,
+    strings
 } from '@grantgate/card-model'
 import {
     type ChannelTarget,
@@ -55,9 +57,6 @@ const respond = (body: unknown): PlatformResponse => ({
     body
 })
 
-const NO_LINK =
-    'The link is missing because GRANT_BASE_URL is not an https address. A Grant administrator can correct it.'
-
 /**
  * `config` is read only where the inbound settings matter: buttons in app mode and replies. A connection
  * that only posts through incoming webhooks needs no signer (D-11.25).
@@ -74,7 +73,7 @@ export function googleChatNotifier(
      * either way and keeps a long signed URL out of sight. The URL is byte for byte: a signed link's token
      * must arrive as it was made (D-11.27).
      */
-    const answer = (text: string, link: ReplyLink | undefined) => {
+    const answer = (text: string, link: ReplyLink | undefined, locale: Locale = 'en') => {
         const words = { text: chatAnswerText(text) }
 
         if (!link) {
@@ -84,10 +83,10 @@ export function googleChatNotifier(
         if (!/^https:\/\/[^\s<>|]+$/.test(link.url)) {
             ctx.log.warn('Left out a reply link that is not a plain https URL', { op: 'reply' })
             // The words may say to press it. Added after them as it is, so the setting's name can be copied.
-            return { text: `${words.text}  \n${NO_LINK}` }
+            return { text: `${words.text}  \n${strings(locale).chat.noLink}` }
         }
 
-        const label = sanitizeValue(link.label).trim() || 'Open Grant'
+        const label = sanitizeValue(link.label).trim() || strings(locale).chat.message.openGrant
         const button = { text: label, onClick: { openLink: { url: link.url } } }
         const card = { sections: [{ widgets: [{ buttonList: { buttons: [button] } }] }] }
 
@@ -279,12 +278,12 @@ export function googleChatNotifier(
 
                     return respond(
                         message({
-                            ...answer(reply.text, reply.link),
+                            ...answer(reply.text, reply.link, reply.locale),
                             privateMessageViewer: { name: context.actor.externalId }
                         })
                     )
                 case 'message':
-                    return respond(message(answer(reply.text, reply.link)))
+                    return respond(message(answer(reply.text, reply.link, reply.locale)))
                 case 'ack':
                     return respond({})
             }

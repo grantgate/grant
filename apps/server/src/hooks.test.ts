@@ -451,6 +451,160 @@ describe('a button press', () => {
     })
 })
 
+describe('the language of the channel a card is in', () => {
+    /** The published configuration with one channel to this space, in this language. */
+    const channelled = (locale: 'en' | 'th', actions: object[] = [ship]) =>
+        publishConfig(fixture(), revisionId, actions, {
+            channels: [
+                { id: 'team', kind: 'google_chat', connection: connectionId, target: 'spaces/AAAA', locale }
+            ]
+        })
+    const told = async (parameters?: Record<string, string>) => {
+        const message = await addonMessage(await send({ body: pressed(parameters) }))
+
+        return { text: message.text, button: linkIn(message)?.label }
+    }
+
+    it.each([
+        ['th', 'โปรเจกต์นี้ถูก Archive จึงรันสิ่งใดในนี้ไม่ได้', 'เปิด Release'],
+        ['en', 'This project is archived, so nothing can be run in it.', 'Open the release']
+    ] as const)('says a refused press in %s, its button too', async (locale, text, button) => {
+        await channelled(locale)
+        await store.setProjectArchived(orgId, projectId, true, clock.now())
+
+        expect(await told()).toEqual({ text, button })
+    })
+
+    it('asks to confirm in the channel’s language, with the names as they were written', async () => {
+        await channelled('th')
+
+        const { text, button } = await told()
+
+        expect(text).toBe(
+            'จะรัน “Ship” ให้ v1.2.0 บน Production ต้องยืนยันใน Grant เข้าสู่ระบบด้วยบัญชีในองค์กรนี้ที่มีสิทธิ์รัน ลิงก์ใช้ได้ 24 ชั่วโมง'
+        )
+        expect(button).toBe('ยืนยันใน Grant')
+    })
+
+    it('answers in that language before any release is known, the same whoever’s the release is', async () => {
+        await channelled('th')
+        const theirs = { org: ids.next(), project: ids.next() }
+        await store.createProject({
+            id: theirs.project,
+            orgId: theirs.org,
+            slug: 'theirs',
+            name: 'Theirs',
+            now: clock.now()
+        })
+        const other = { ...fixture(), orgId: theirs.org, projectId: theirs.project }
+        const released = await readyRelease(other, await publishConfig(other, null))
+
+        const unknown = await told(button({ releaseId: ids.next() }))
+
+        expect(unknown.text).toBe('ปุ่มนี้ไม่ตรงกับ Release ไหนที่นี่ ใช้ปุ่มบนการ์ดที่ใหม่กว่า')
+        expect(await told(button({ releaseId: released }))).toEqual(unknown)
+        expect((await told(button({ op: 'approve' }))).text).toContain('จากแชตไม่ได้')
+
+        app = build({ runActions: false })
+        expect((await told()).text).toBe('ที่นี่ยังไม่ได้เปิดใช้ Run จึงยังไม่ได้เริ่มอะไร ถามผู้ดูแลระบบ Grant')
+    })
+
+    const NOT_HERE = 'This button does not match a release here. Use the buttons on a newer card.'
+    const COULD_NOT = 'ตอนนี้ Grant ตรวจสอบไม่ได้ กดปุ่มอีกครั้งในอีกสักครู่'
+    const elsewhere = async () => {
+        throw new Error('The database is away.')
+    }
+
+    it.each<[string, HookOptions['store']['listProjectsByChannel']]>([
+        ['fails', elsewhere],
+        ['does not answer', () => new Promise(() => {})]
+    ])('answers in English where the store %s, whatever was pressed', async (_, listProjectsByChannel) => {
+        await channelled('th')
+        const broken = { ...store, listProjectsByChannel, getReleaseSummary: elsewhere }
+        const dead = (more: Partial<HookOptions> = {}) =>
+            build({ store: broken, localeTimeoutMs: 20, ...more })
+
+        app = dead()
+        expect((await told(button({ op: 'approve' }))).text).toContain('from chat')
+        // The press that could not be looked up.
+        expect((await told()).text).toBe(
+            'Grant could not check this just now. Press the button again in a moment.'
+        )
+        app = dead({ runActions: false })
+        expect((await told()).text).toContain('Runs are not turned on here')
+    })
+
+    it('says in Thai that a press could not be checked, where only the channel can be read', async () => {
+        await channelled('th')
+        app = build({ store: { ...store, getReleaseSummary: elsewhere } })
+
+        expect((await told()).text).toBe(COULD_NOT)
+    })
+
+    it('takes the space’s language for a release whose project has no channel there', async () => {
+        await publishConfig(fixture(), revisionId, [ship])
+        const other = ids.next()
+        await store.createProject({ id: other, orgId, slug: 'api', name: 'Api', now: clock.now() })
+        await publishConfig({ ...fixture(), projectId: other }, null, [ship], {
+            project: { slug: 'api', name: 'Api' },
+            channels: [
+                {
+                    id: 'team',
+                    kind: 'google_chat',
+                    connection: connectionId,
+                    target: 'spaces/AAAA',
+                    locale: 'th'
+                }
+            ]
+        })
+
+        expect((await told()).button).toBe('ยืนยันใน Grant')
+    })
+
+    it('does not take the language of a project that may no longer use the connection', async () => {
+        await channelled('th')
+        await store.updateConnection(
+            { orgId },
+            {
+                id: connectionId,
+                expectedRowVersion: 1,
+                projectIds: [ids.next()],
+                by: ids.next(),
+                now: clock.now()
+            }
+        )
+
+        expect((await told()).text).toMatch(/^[A-Z]/)
+        expect((await told(button({ releaseId: ids.next() }))).text).toBe(NOT_HERE)
+    })
+
+    it('has the connector say in that language what it adds of its own', async () => {
+        await channelled('th')
+        // An address Chat cannot have a button to: the connector says that it left the link out.
+        app = build({ baseUrl: 'http://grant.test' })
+
+        expect((await told()).text).toContain('ไม่มีลิงก์ เพราะ GRANT_BASE_URL')
+    })
+
+    it('answers in English where no channel of the configuration is that space', async () => {
+        await publishConfig(fixture(), revisionId, [ship], {
+            channels: [
+                {
+                    id: 'team',
+                    kind: 'google_chat',
+                    connection: connectionId,
+                    target: 'spaces/BBBB',
+                    locale: 'th'
+                }
+            ]
+        })
+
+        expect((await told(button({ releaseId: ids.next() }))).text).toBe(
+            'This button does not match a release here. Use the buttons on a newer card.'
+        )
+    })
+})
+
 describe('a message to the app', () => {
     const AUDIENCE = 'client.apps.googleusercontent.com'
     let hook: string

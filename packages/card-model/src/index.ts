@@ -5,7 +5,7 @@
 export { type Decidable, decisionButtons } from './decision-buttons.ts'
 export { DEFAULT_CARDS, defaultCards, howToApprove, isHowToApprove } from './defaults.ts'
 export { fitToBudget } from './fit.ts'
-export { defaultRunTitle, STATUS_ICONS, strings } from './i18n.ts'
+export { type ChatStrings, defaultRunTitle, STATUS_ICONS, strings } from './i18n.ts'
 export { buttonLabels } from './labels.ts'
 export {
     cardHash,
