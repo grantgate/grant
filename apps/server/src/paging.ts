@@ -119,6 +119,12 @@ export function readPage<T>(
     return after === undefined ? { ok: true, limit } : { ok: true, limit, after }
 }
 
+/** Why one filter is not taken: its message, and what names it inside the refusal's detail. */
+export const filterReason = (message: string, named: (detail: string) => { words: Words }) => ({
+    message,
+    words: named(message).words
+})
+
 /**
  * The refusal of a list's filters, each under the name the dashboard gives it and with why, so that a page can
  * say it in its own language.

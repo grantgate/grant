@@ -5,11 +5,20 @@
 
 import { RUN_SOURCES, RUN_STATUSES, type RunSource, type RunStatus, rfc3339 } from '@grantgate/config-model'
 import type { ConfigStore, RunListQuery, RunReadStore, RunRef, ViewedRun } from '@grantgate/db'
+import { said, type Words } from '@grantgate/words'
 import { type Context, Hono } from 'hono'
 import type { z } from 'zod'
 import { describe } from './api-docs.ts'
 import { type OrgAccess, type OrgAuth, orgAccess } from './org-access.ts'
-import { cursorTime, cursorUuid, MAX_LIMIT, readPage, writeCursor } from './paging.ts'
+import {
+    cursorTime,
+    cursorUuid,
+    filterReason,
+    filterRefusal,
+    MAX_LIMIT,
+    readPage,
+    writeCursor
+} from './paging.ts'
 import { problem } from './problem.ts'
 import type { RunDecisionReads } from './run-decision.ts'
 import {
@@ -62,7 +71,7 @@ export const REQUESTERS_SHOWN = 50
 /** Longest id a filter takes. */
 const MAX_ID = 200
 
-type FilterError = { pointer: string; code: string; message: string }
+type FilterError = { pointer: string; code: string; message: string; words?: Words }
 
 /** What the dashboard calls each filter, so the person reads which one to change. */
 const FILTER_NAMES: Record<string, string> = {
@@ -113,19 +122,38 @@ function readFilter(c: Context) {
     const statuses = status === undefined ? undefined : (status.split(',') as RunStatus[])
     const sources = source === undefined ? undefined : (source.split(',') as RunSource[])
     const errors: FilterError[] = []
-    const refuse = (pointer: string, message: string) => errors.push({ pointer, code: 'invalid', message })
+    const refuse = (pointer: string, { message, words }: { message: string; words: Words }) =>
+        errors.push({ pointer, code: 'invalid', message, words })
+    const needsProject = (kind: 'action' | 'environment' | 'release' | 'list', message: string) =>
+        filterReason(message, (detail) => said('run.filter.needs_project', { params: { kind }, detail }))
 
     // Each is read by its name below, which takes the first and drops the rest without a word.
     for (const name of FILTERS) {
         if ((c.req.queries(name)?.length ?? 0) < 2) continue
         const list = name === 'status' || name === 'source'
         const how = list ? ', its values separated by commas' : ''
-        refuse(`/${name}`, `Given more than once: send it once${how}.`)
+        const message = `Given more than once: send it once${how}.`
+        refuse(
+            `/${name}`,
+            filterReason(message, (detail) =>
+                said('run.filter.repeated', { params: { list: list ? 'yes' : 'no' }, detail })
+            )
+        )
     }
     if (statuses?.some((value) => !RUN_STATUSES.includes(value)))
-        refuse('/status', `One or more of ${RUN_STATUSES.join(', ')}, separated by commas.`)
+        refuse(
+            '/status',
+            filterReason(`One or more of ${RUN_STATUSES.join(', ')}, separated by commas.`, (detail) =>
+                said('run.filter.status', { params: { statuses: [...RUN_STATUSES] }, detail })
+            )
+        )
     if (sources?.some((value) => !RUN_SOURCES.includes(value)))
-        refuse('/source', `One or more of ${RUN_SOURCES.join(', ')}, separated by commas.`)
+        refuse(
+            '/source',
+            filterReason(`One or more of ${RUN_SOURCES.join(', ')}, separated by commas.`, (detail) =>
+                said('run.filter.source', { params: { sources: [...RUN_SOURCES] }, detail })
+            )
+        )
     for (const [pointer, value] of [
         ['/projectId', projectId],
         ['/actionId', actionId],
@@ -134,7 +162,12 @@ function readFilter(c: Context) {
         ['/requester', requester]
     ] as const) {
         if (value !== undefined && (!value || value.length > MAX_ID || UNSTORABLE.test(value)))
-            refuse(pointer, `An id of 1 to ${MAX_ID} characters.`)
+            refuse(
+                pointer,
+                filterReason(`An id of 1 to ${MAX_ID} characters.`, (detail) =>
+                    said('run.filter.id', { params: { max: MAX_ID }, detail })
+                )
+            )
     }
     const time = (name: 'since' | 'until') => {
         const value = c.req.query(name)
@@ -143,25 +176,47 @@ function readFilter(c: Context) {
         if (!at) {
             refuse(
                 `/${name}`,
-                'An ISO 8601 time with seconds and a zone, as 2026-12-01T10:00:00Z. Write an offset as +07:00, its + as %2B in a URL.'
+                filterReason(
+                    'An ISO 8601 time with seconds and a zone, as 2026-12-01T10:00:00Z. Write an offset as +07:00, its + as %2B in a URL.',
+                    (detail) => said('run.filter.time', { detail })
+                )
             )
         }
         return at ?? undefined
     }
     const since = time('since')
     const until = time('until')
-    if (since && until && since > until) refuse('/since', 'Must not be later than until.')
+    if (since && until && since > until) {
+        refuse(
+            '/since',
+            filterReason('Must not be later than until.', (detail) => said('run.filter.order', { detail }))
+        )
+    }
     if (projectId === undefined) {
         // The one list across projects there is an index for (.plan/10).
         if (!statuses?.every((value) => value === WAITING))
-            refuse('/projectId', `Required, except to list every project's runs with status=${WAITING}.`)
-        if (actionId !== undefined) refuse('/actionId', 'Needs projectId: an action belongs to a project.')
+            refuse(
+                '/projectId',
+                filterReason(
+                    `Required, except to list every project's runs with status=${WAITING}.`,
+                    (detail) => said('run.filter.project_required', { params: { status: WAITING }, detail })
+                )
+            )
+        if (actionId !== undefined)
+            refuse('/actionId', needsProject('action', 'Needs projectId: an action belongs to a project.'))
         if (environmentId !== undefined)
-            refuse('/environmentId', 'Needs projectId: an environment belongs to a project.')
-        if (releaseId !== undefined) refuse('/releaseId', 'Needs projectId: a release belongs to a project.')
+            refuse(
+                '/environmentId',
+                needsProject('environment', 'Needs projectId: an environment belongs to a project.')
+            )
+        if (releaseId !== undefined)
+            refuse('/releaseId', needsProject('release', 'Needs projectId: a release belongs to a project.'))
         for (const name of ['source', 'requester', 'since', 'until']) {
             if (c.req.query(name) !== undefined)
-                refuse(`/${name}`, 'Needs projectId: it filters the runs of one project.')
+                refuse(
+                    `/${name}`,
+                    needsProject('list', 'Needs projectId: it filters the runs of one project.')
+                )
         }
     }
 
@@ -170,11 +225,28 @@ function readFilter(c: Context) {
     return { errors, projectId, ...filters }
 }
 
-const notFound = (c: Context, detail: string) =>
-    problem(c, { status: 404, code: 'not_found', title: 'Not found', detail })
+const notFound = (c: Context, answer: { title: string; detail: string; words: Words }) =>
+    problem(c, { status: 404, code: 'not_found', ...answer })
 
 /** One answer for every run the person may not know of. */
-const noRun = (c: Context) => notFound(c, 'There is no such run in this organization.')
+const noRun = (c: Context) =>
+    notFound(
+        c,
+        said('not_found.run_read', {
+            title: 'Not found',
+            detail: 'There is no such run in this organization.'
+        })
+    )
+
+const noProject = (c: Context, ref: string) =>
+    notFound(
+        c,
+        said('not_found.config_project', {
+            params: { ref },
+            title: 'Not found',
+            detail: `There is no project ${ref} in this organization.`
+        })
+    )
 
 export function runReadRoutes({ auth, store, clock, ids, log }: RunReadOptions): Hono {
     const app = new Hono()
@@ -326,7 +398,7 @@ export function runReadRoutes({ auth, store, clock, ids, log }: RunReadOptions):
         const { orgId } = allowed.access
         const ref = c.req.param('project')
         const project = await store.findProject(orgId, ref)
-        if (!project) return notFound(c, `There is no project ${ref} in this organization.`)
+        if (!project) return noProject(c, ref)
 
         const bounds = { look: RUNS_READ_FOR_REQUESTERS, limit: REQUESTERS_SHOWN }
         const { actorIds, more } = await store.listRequesters({ orgId }, project.id, bounds)
@@ -366,10 +438,7 @@ export function runReadRoutes({ auth, store, clock, ids, log }: RunReadOptions):
             return problem(c, {
                 status: 422,
                 code: 'validation.failed',
-                title: 'Invalid filter',
-                detail: `Change ${errors
-                    .map(({ pointer, message }) => `${FILTER_NAMES[pointer]} (${message.replace(/\.$/, '')})`)
-                    .join(' and ')}, then list again.`,
+                ...filterRefusal(FILTER_NAMES, errors),
                 errors
             })
         }
@@ -381,7 +450,7 @@ export function runReadRoutes({ auth, store, clock, ids, log }: RunReadOptions):
         let query: RunListQuery = { ...paged, statuses: [WAITING] as const }
         if (projectId !== undefined) {
             const project = await store.findProject(orgId, projectId)
-            if (!project) return notFound(c, `There is no project ${projectId} in this organization.`)
+            if (!project) return noProject(c, projectId)
             query = {
                 ...paged,
                 projectId: project.id,

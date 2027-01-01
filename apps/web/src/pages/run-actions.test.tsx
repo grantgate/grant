@@ -290,6 +290,22 @@ describe('deciding on a run that waits', () => {
         expect(button('Send again')).toBeUndefined()
     })
 
+    it('says in Thai why a decision was refused, by its words', async () => {
+        await act(async () => void (await chooseLocale('th', false)))
+        const words = { id: 'run.invalid_transition.decide', params: { step: 'start_again' } }
+        const english = 'The run is rejected. If it is still needed, start a new run.'
+        api.after = run({ status: 'rejected', approval: approval({ mine: null }) })
+        api.answers = [[409, { code: 'run.invalid_transition', detail: english, words }]]
+        await open()
+        await press('อนุมัติและรัน')
+
+        const said = container.querySelector('.decide [role="alert"]')
+        expect(said?.textContent).toContain('ถ้ายังต้องการ ให้เริ่ม Run ใหม่')
+        expect(said?.textContent).not.toContain('start a new run')
+        expect(said?.querySelector('[lang="en"]')).toBeNull()
+        await act(() => chooseLocale('en', false))
+    })
+
     it('offers to send again what may not have arrived', async () => {
         api.answers = [refused(503, 'run.write_unconfirmed', 'It may or may not be recorded.')]
         await open()

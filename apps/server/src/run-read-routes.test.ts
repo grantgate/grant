@@ -216,6 +216,9 @@ describe('GET /api/v1/runs', () => {
             const refused = await list(query)
             expect(refused).toMatchObject({ http: 422, code: 'validation.failed' })
             expect(refused.errors.map(({ pointer }: { pointer: string }) => pointer)).toEqual(pointers)
+            expect(refused.words.detail.at(-1)).toMatchObject({
+                id: pointers[0] === '/projectId' ? 'run.filter.project_required' : 'run.filter.needs_project'
+            })
         }
         expect((await list('?status=failed')).detail).toBe(
             "Change Project (Required, except to list every project's runs with status=awaiting_approval), then list again."
@@ -326,6 +329,16 @@ describe('GET /api/v1/runs', () => {
         )
         expect(all).toMatchObject({ http: 422, code: 'validation.failed' })
         expect(refusedOf(all)).toEqual(['/source', '/requester', '/since', '/until'])
+        const named = (answer: Awaited<ReturnType<typeof list>>) =>
+            (answer.words as { detail: Array<{ id: string }> }).detail
+                .map(({ id }) => id)
+                .filter((id) => id.startsWith('run.filter.'))
+        expect(named(all)).toEqual([
+            'run.filter.source',
+            'run.filter.id',
+            'run.filter.time',
+            'run.filter.time'
+        ])
         for (const requester of ['a'.repeat(201), '%00']) {
             expect(refusedOf(await list(`?projectId=web&requester=${requester}`))).toEqual(['/requester'])
         }
@@ -343,13 +356,22 @@ describe('GET /api/v1/runs', () => {
         const late = await list('?projectId=web&since=2026-12-02T00:00:00Z&until=2026-12-01T00:00:00Z')
         expect(late).toMatchObject({
             http: 422,
-            detail: 'Change Since (Must not be later than until), then list again.'
+            detail: 'Change Since (Must not be later than until), then list again.',
+            words: {
+                title: [{ id: 'filter.heading' }],
+                detail: [
+                    { id: 'filter.change' },
+                    { id: 'filter.named', params: { filter: 'since' } },
+                    { id: 'run.filter.order' }
+                ]
+            }
         })
         // Each is of one project's runs.
         const without = await list(
             '?status=awaiting_approval&source=web&requester=x&since=2026-12-01T00:00:00Z&until=2026-12-02T00:00:00Z'
         )
         expect(refusedOf(without)).toEqual(['/source', '/requester', '/since', '/until'])
+        expect(named(without)).toEqual(Array(4).fill('run.filter.needs_project'))
     })
 
     it('says what it needs of a time that ISO 8601 allows and it does not take', async () => {
@@ -384,6 +406,10 @@ describe('GET /api/v1/runs', () => {
         expect((await list('?projectId=web&source=web&source=api')).detail).toBe(
             'Change Source (Given more than once: send it once, its values separated by commas), then list again.'
         )
+        expect((await list('?projectId=web&source=web&source=api')).words.detail.at(-1)).toEqual({
+            id: 'run.filter.repeated',
+            params: { list: 'yes' }
+        })
         const waits = 'status=awaiting_approval'
         expect(refusedOf(await list(`?${waits}&${waits}`))).toEqual(['/status'])
     })
@@ -494,7 +520,11 @@ describe('GET /api/v1/projects/{project}/runs/filters', () => {
         for (const project of ['web', projectId]) {
             expect(await filters(stranger, project)).toMatchObject({ http: 404, code: 'not_found' })
         }
-        expect(await filters(approver, 'nothing')).toMatchObject({ http: 404, code: 'not_found' })
+        expect(await filters(approver, 'nothing')).toMatchObject({
+            http: 404,
+            code: 'not_found',
+            words: { id: 'not_found.config_project', params: { ref: 'nothing' } }
+        })
     })
 })
 
@@ -628,7 +658,8 @@ describe('GET /api/v1/runs/{runId}', () => {
             title: 'Not found',
             status: 404,
             code: 'not_found',
-            detail: 'There is no such run in this organization.'
+            detail: 'There is no such run in this organization.',
+            words: { id: 'not_found.run_read' }
         }
 
         for (const path of [
@@ -1038,6 +1069,7 @@ describe('the approval of a run', () => {
         const decided = {
             code: 'approval.duplicate',
             title: 'You have already decided',
+            words: { id: 'approval.duplicate.mine' },
             decision: 'approved'
         }
         expect((await approvalOf(runId)).mine).toEqual({
