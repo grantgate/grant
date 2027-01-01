@@ -4,7 +4,7 @@
 import type { Joined, Words } from '@grantgate/words'
 import { Fragment, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
-import { shownWords } from './server-words.ts'
+import { type Shown, shownCheck, shownWords } from './server-words.ts'
 
 /** A title and what follows it, on one line. */
 export function Titled({ said }: { said: { title: string; detail: string; words?: Words | undefined } }) {
@@ -45,7 +45,11 @@ export function sentenceThen(
 
 /** A field of what the server wrote and kept, marked where it is English in a page of another language. */
 export function kept(words: unknown, field: 'message' | 'detail' | 'hint', english: string): ReactNode {
-    const said = shownWords(words as Words | Joined | undefined, field, english)
+    return drawn(shownWords(words as Words | Joined | undefined, field, english))
+}
+
+/** What is shown, each English part of it marked. */
+function drawn(said: Pick<Shown, 'text' | 'lang' | 'parts'>): ReactNode {
     if (said.parts) {
         return inLine(
             ...said.parts.map(({ text, lang }) =>
@@ -114,6 +118,13 @@ export function Finding({
             )
         )
     )
+}
+
+/** What a connection's test found: the message and what to do about it, marked where it stays English. */
+export function Checked({ message, words }: { message: string; words?: Words | Joined | undefined }) {
+    useTranslation()
+
+    return drawn(shownCheck(words, message))
 }
 
 /** What is wrong with a value: the server's issues have a code, and this page's own are in its language. */

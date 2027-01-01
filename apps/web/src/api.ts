@@ -550,6 +550,8 @@ export interface ConnectionView extends ConnectionSummary {
     /** Its actions are sent only to protected environments. */
     protectedOnly: boolean
     statusDetail: string | null
+    /** Names the sentences of `statusDetail`, where the server has them. */
+    statusWords?: Words | Joined
     connectorVersion: string
     lastCheckedAt: string | null
     rowVersion: number
@@ -679,7 +681,7 @@ export interface Guardrails {
 /** What testing a connection found: each check says what is wrong and how to fix it. */
 export interface ConnectionTest {
     status: 'ok' | 'degraded' | 'error'
-    checks: Array<{ id: string; status: 'ok' | 'warn' | 'fail'; message: string }>
+    checks: Array<{ id: string; status: 'ok' | 'warn' | 'fail'; message: string; words?: Words | Joined }>
     checkedAt: string
     /** False when the connection changed while it was tested: the result is not its status. */
     recorded: boolean

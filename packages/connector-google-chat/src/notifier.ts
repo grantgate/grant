@@ -296,7 +296,7 @@ export function googleChatNotifier(
             const fail = (id: string, error: unknown): HealthCheck => ({
                 id,
                 status: error instanceof ConnectorError && error.options.retryable ? 'warn' : 'fail',
-                message: checkFailure(error, id, ctx.log)
+                ...checkFailure(error, id, ctx.log)
             })
             const app = targets.some((target) => target.mode === 'app')
             let account: HealthCheck | undefined
@@ -311,7 +311,7 @@ export function googleChatNotifier(
                     checks.push({
                         id: 'registration',
                         status: 'warn',
-                        message: `Buttons and replies will not work: ${checkFailure(error, 'registration', ctx.log)}`
+                        message: `Buttons and replies will not work: ${checkFailure(error, 'registration', ctx.log).message}`
                     })
                 }
             }

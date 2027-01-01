@@ -150,7 +150,7 @@ export const googleChat: ConnectorModule = {
                 return {
                     id: 'settings',
                     status: 'warn',
-                    message: `Only incoming webhooks will work, not buttons or replies: ${checkFailure(error, 'settings', ctx.log)}`
+                    message: `Only incoming webhooks will work, not buttons or replies: ${checkFailure(error, 'settings', ctx.log).message}`
                 }
             }
         })()

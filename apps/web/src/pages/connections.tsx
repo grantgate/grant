@@ -23,7 +23,7 @@ import { HelpBox, HelpButton } from '../help-button.tsx'
 import type { HelpTopic } from '../help-topics.ts'
 import { currentLocale } from '../i18n.ts'
 import { OrgGate, type PinnedOrganization, useAskAgainWhenRefused } from '../org-gate.tsx'
-import { Finding } from '../said.tsx'
+import { Checked, Finding } from '../said.tsx'
 import { shownWords } from '../server-words.ts'
 import { ErrorNote } from '../ui.tsx'
 import { ConnectionLimits, ConnectionLimitsNow } from './connection-limits.tsx'
@@ -214,7 +214,10 @@ function ConnectionList({ organization, manage }: { organization: PinnedOrganiza
                                     <Health status={connection.status} />
                                     {connection.statusDetail && (
                                         <span className="ledger__under ledger__free">
-                                            {connection.statusDetail}
+                                            <Checked
+                                                message={connection.statusDetail}
+                                                words={connection.statusWords}
+                                            />
                                         </span>
                                     )}
                                 </td>
@@ -565,7 +568,11 @@ function Editor({
             <div className="helphead">
                 <p className="statusline">
                     {view.kindName} · <Health status={view.status} />
-                    {view.statusDetail && `: ${view.statusDetail}`}
+                    {view.statusDetail && (
+                        <>
+                            : <Checked message={view.statusDetail} words={view.statusWords} />
+                        </>
+                    )}
                 </p>
                 <HelpButton topic={helpOf(view.kind)} name={view.kindName} />
             </div>
@@ -1077,7 +1084,8 @@ function Tester({
                     <ul className="list-disc pl-6">
                         {result.checks.map((check) => (
                             <li key={check.id}>
-                                {t(CHECK[check.status])}: {check.message}
+                                {t(CHECK[check.status])}:{' '}
+                                <Checked message={check.message} words={check.words} />
                             </li>
                         ))}
                     </ul>

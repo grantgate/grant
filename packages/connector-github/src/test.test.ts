@@ -165,7 +165,8 @@ describe('testing a GitHub connection', () => {
                 id: 'settings',
                 status: 'fail',
                 message:
-                    'The GitHub connection has no client ID. Copy the Client ID from the GitHub App settings.'
+                    'The GitHub connection has no client ID. Copy the Client ID from the GitHub App settings.',
+                words: { message: [{ id: 'github.no_client_id' }], hint: [{ id: 'github.no_client_id' }] }
             }
         ])
         expect((await test(contextWith({}, { PRIVATE_KEY: 'not a key' })))[0]).toMatchObject({
@@ -473,7 +474,12 @@ describe('testing a GitHub connection', () => {
             const checks = await test(ctx)
 
             expect(checks.map((check) => check.id)).toEqual([...before, id])
-            expect(checks.at(-1)).toEqual({ id, status, message: unexpected })
+            expect(checks.at(-1)).toEqual({
+                id,
+                status,
+                message: unexpected,
+                words: { id: 'connection_check.unexpected' }
+            })
             expect(ctx.logs.filter((line) => line.level === 'warn')).toEqual([
                 {
                     level: 'warn',

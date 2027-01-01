@@ -47,6 +47,7 @@ export function createConnectionTester(options: {
                 rowVersion: connection.rowVersion,
                 status: result.status,
                 detail: result.detail,
+                ...(result.words && { words: result.words }),
                 checkedAt: result.checkedAt
             }
         )

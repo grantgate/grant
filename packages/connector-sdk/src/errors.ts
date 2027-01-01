@@ -195,6 +195,22 @@ const HINTS_THAT_LOOK_FIRST: ReadonlySet<ConnectorErrorCode> = new Set(['conflic
 /** A ConnectorError's message and hint, both in Grant's own words. */
 export const saidOf = (error: ConnectorError) => `${error.message} ${error.options.hint ?? ''}`.trim()
 
+/** `saidOf` with what names each of the two, where Grant names one: what the message is, then what to do. */
+export function checkSaid(error: ConnectorError) {
+    const { hint, words: named } = error.options
+    const { words } = joined(
+        [{ message: error.message, words: named }],
+        hint === undefined ? [] : [{ hint, words: named }]
+    )
+    // The two are one string here: a side with no id is listed too, or only the other would be said.
+    const whole = words && {
+        message: words.message ?? [{ english: error.message }],
+        ...(hint !== undefined && { hint: words.hint ?? [{ english: hint }] })
+    }
+
+    return { message: saidOf(error), ...(whole && { words: whole }) }
+}
+
 const CLASS_NAME = /^[A-Za-z_$][\w$]{0,63}$/
 
 /** The class of a thrown value, which may be logged where its message may not. */
@@ -213,11 +229,16 @@ export function classNameOf(value: unknown): string | undefined {
  * What a health check says of what was thrown: a ConnectorError's words. Anything else gets a fixed
  * sentence, and its class goes to the log: the checks already found are kept, and its text is not shown.
  */
-export function checkFailure(error: unknown, check: string, log: Logger): string {
-    if (error instanceof ConnectorError) return saidOf(error)
+export function checkFailure(error: unknown, check: string, log: Logger) {
+    if (error instanceof ConnectorError) return checkSaid(error)
 
     log.warn('A connection check failed unexpectedly', { check, errorName: classNameOf(error) })
-    return 'Grant met an unexpected error during this check. Test again; if it keeps failing, see the server log.'
+    const { message, words } = said('connection_check.unexpected', {
+        message:
+            'Grant met an unexpected error during this check. Test again; if it keeps failing, see the server log.'
+    })
+
+    return { message, words }
 }
 
 function codeForStatus(status: number, rateLimited: boolean): ConnectorErrorCode {

@@ -657,6 +657,8 @@ export interface HealthCheck {
     status: 'ok' | 'warn' | 'fail'
     /** What is wrong and how to fix it, for the connection page. */
     message: string
+    /** Names the sentences of `message`, where Grant has them: its own, and what it says to do. */
+    words?: Words | Joined
 }
 
 export interface Notifier {

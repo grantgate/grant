@@ -4,7 +4,7 @@ import { CONNECTION_STATUSES, EXECUTOR_KINDS, RESULT_MODES, SOURCE_KINDS } from 
 import type { JsonValue } from '@grantgate/connector-sdk'
 import { z } from 'zod'
 import type { RouteDoc } from './api-docs.ts'
-import { words } from './words.docs.ts'
+import { joinedWords, words } from './words.docs.ts'
 
 const help = { label: z.string(), help: z.string(), required: z.boolean().optional() }
 
@@ -133,6 +133,7 @@ export const connection = z.strictObject({
     config: z.record(z.string(), z.unknown()),
     status: z.enum(CONNECTION_STATUSES),
     statusDetail: z.string().nullable(),
+    statusWords: z.union([words, joinedWords]).optional(),
     connectorVersion: z.string(),
     lastCheckedAt: z.iso.datetime().nullable(),
     rowVersion: z.int(),
@@ -162,7 +163,12 @@ export const connection = z.strictObject({
 export const tested = z.strictObject({
     status: z.enum(['ok', 'degraded', 'error']),
     checks: z.array(
-        z.strictObject({ id: z.string(), status: z.enum(['ok', 'warn', 'fail']), message: z.string() })
+        z.strictObject({
+            id: z.string(),
+            status: z.enum(['ok', 'warn', 'fail']),
+            message: z.string(),
+            words: z.union([words, joinedWords]).optional()
+        })
     ),
     checkedAt: z.iso.datetime(),
     // False when the connection changed while it was tested, so the result was not stored.

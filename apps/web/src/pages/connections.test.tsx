@@ -1145,6 +1145,71 @@ describe('connections in Thai', () => {
     })
 })
 
+describe('what a test of a connection found, in Thai', () => {
+    const words = {
+        message: [{ english: 'GitHub refused it.' }],
+        hint: [{ id: 'provider.rate_limited' }]
+    }
+    const detail = 'GitHub refused it. Wait for the provider’s rate limit to pass, then try again.'
+    const advice = 'rate limit'
+
+    it('is said in the list, in the language of the page', async () => {
+        await chooseLocale('th')
+        manage()
+        server.connectorKinds = [GITHUB]
+        server.connections = [connectionAt({ status: 'error', statusDetail: detail, statusWords: words })]
+        await render('/connections')
+
+        const english = () => [...container.querySelectorAll('[lang="en"]')].map((each) => each.textContent)
+
+        // Its own sentence has no id: shown as it is, among the Thai of what to do.
+        expect(container.textContent).toContain('GitHub refused it. ')
+        expect(container.textContent).not.toContain('Wait for the provider')
+        expect(container.textContent).toContain(advice)
+        expect(english()).not.toContain(detail)
+    })
+
+    it('is said under the name on the connection’s own page', async () => {
+        await chooseLocale('th')
+        server.connections = [connectionAt({ status: 'error', statusDetail: detail, statusWords: words })]
+        await render('/connections/c-1')
+
+        expect(container.querySelector('.statusline')?.textContent).toContain(advice)
+        expect(container.textContent).not.toContain('Wait for the provider')
+    })
+
+    it('is said of each check of a test, and stays English where a sentence has no words', async () => {
+        await chooseLocale('th')
+        manage()
+        server.connectorKinds = [GITHUB]
+        server.connections = [connectionAt()]
+        server.connectionTest = () => ({
+            status: 'error',
+            checks: [
+                {
+                    id: 'reach',
+                    status: 'fail',
+                    message: 'deploy.acme.example answered HTTP 503: it may be down or busy.',
+                    words: {
+                        id: 'connection_check.http.busy',
+                        params: { host: 'deploy.acme.example', status: 503 }
+                    }
+                },
+                { id: 'other', status: 'warn', message: 'Something new.' }
+            ],
+            checkedAt: '2026-12-11T10:00:00.000Z',
+            recorded: true
+        })
+        await render('/connections/c-1')
+        await press('ทดสอบ Connection')
+
+        expect(container.textContent).toContain('deploy.acme.example ตอบ HTTP 503')
+        expect([...container.querySelectorAll('[lang="en"]')].map((each) => each.textContent)).toContain(
+            'Something new.'
+        )
+    })
+})
+
 describe('what a connector says of its connections, in Thai', () => {
     const named = (help: string, id: string) => ({
         help,

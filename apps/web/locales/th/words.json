@@ -1618,6 +1618,10 @@
         "reads_failed": {
             "message": "Grant อ่านข้อมูลที่ต้องใช้ถามผู้ให้บริการไม่ได้",
             "hint": "ตรวจ Run ที่ผู้ให้บริการ และตรวจ server log และฐานข้อมูลของ Grant ก่อนรัน Action อีกครั้ง"
+        },
+        "secret_not_set": {
+            "message": "Connection ไม่มี Secret ชื่อ {name}",
+            "hint": "ตั้ง {name} ที่หน้า Connection"
         }
     },
     "provider": {
@@ -4496,6 +4500,54 @@
             },
             "other_secrets": {
                 "message": "Secret ที่ Action ใช้ใน header หรือ auth เรียกตามชื่อ เช่น API_TOKEN เขียนเป็น '{{' secrets.API_TOKEN '}}'"
+            }
+        }
+    },
+    "connection_check": {
+        "unexpected": {
+            "message": "การตรวจข้อนี้เจอข้อผิดพลาดที่ Grant ไม่คาดคิด ทดสอบอีกครั้ง ถ้ายังไม่ได้ ดูบันทึกของเซิร์ฟเวอร์"
+        },
+        "unfinished": {
+            "message": "ทดสอบไม่จบ:"
+        },
+        "met": {
+            "message": "Grant เจอข้อผิดพลาดที่ไม่คาดคิด ทดสอบอีกครั้ง ถ้ายังไม่ได้ ดูบันทึกของเซิร์ฟเวอร์"
+        },
+        "met_code": {
+            "message": "Grant เจอข้อผิดพลาดที่ไม่คาดคิด ทดสอบอีกครั้ง ถ้ายังไม่ได้ ดูบันทึกของเซิร์ฟเวอร์ (code {code})"
+        },
+        "secret_unopened": {
+            "connection": {
+                "message": "Grant เปิด Secret {name} ของ Connection ไม่ได้"
+            },
+            "connection_for": {
+                "message": "Grant เปิด Secret {name} ของ Connection ไม่ได้:"
+            },
+            "connection_code": {
+                "message": "Grant เปิด Secret {name} ของ Connection ไม่ได้ (code {code})"
+            },
+            "project": {
+                "message": "Grant เปิด Secret {name} ของโปรเจกต์ไม่ได้"
+            },
+            "project_for": {
+                "message": "Grant เปิด Secret {name} ของโปรเจกต์ไม่ได้:"
+            },
+            "project_code": {
+                "message": "Grant เปิด Secret {name} ของโปรเจกต์ไม่ได้ (code {code})"
+            }
+        },
+        "http": {
+            "base_url": {
+                "message": "ตั้ง Base URL เป็น https:// ที่ไม่มีชื่อผู้ใช้ query #fragment ช่องว่าง backslash หรือส่วน . กับ .."
+            },
+            "busy": {
+                "message": "{host} ตอบ HTTP {status} อาจล่มหรือไม่ว่าง ทดสอบอีกครั้งในอีกไม่กี่นาที"
+            },
+            "redirect": {
+                "message": "{host} ตอบ HTTP {status} ซึ่ง redirect ไปที่อยู่อื่นที่ Action ไม่ตามไป ตั้ง Base URL เป็นที่อยู่ที่ตอบจริง"
+            },
+            "answers": {
+                "message": "{host} ตอบ HTTP {status} แต่ละ Action ส่งข้อมูลยืนยันตัวของตัวเอง การทดสอบนี้จึงไม่ได้ตรวจ"
             }
         }
     }

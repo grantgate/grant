@@ -1575,5 +1575,28 @@ export const SAYINGS = {
     'connection_help.google_chat.other_secrets': { fields: message, params: {} },
     'connection_help.google_chat.endpoint': { fields: message, params: {} },
     'connection_help.http.base_url': { fields: message, params: {} },
-    'connection_help.http.other_secrets': { fields: message, params: {} }
+    'connection_help.http.other_secrets': { fields: message, params: {} },
+    // What a connection's test says beside a connector's own checks
+    'connection_check.unexpected': { fields: message, params: {} },
+    'connection_check.unfinished': { fields: message, params: {} },
+    'connection_check.met': { fields: message, params: {} },
+    'connection_check.met_code': { fields: message, params: { code: 'string' } },
+    'connection_check.secret_unopened.connection': { fields: message, params: { name: 'string' } },
+    'connection_check.secret_unopened.connection_for': { fields: message, params: { name: 'string' } },
+    'connection_check.secret_unopened.connection_code': {
+        fields: message,
+        params: { name: 'string', code: 'string' }
+    },
+    'connection_check.secret_unopened.project': { fields: message, params: { name: 'string' } },
+    'connection_check.secret_unopened.project_for': { fields: message, params: { name: 'string' } },
+    'connection_check.secret_unopened.project_code': {
+        fields: message,
+        params: { name: 'string', code: 'string' }
+    },
+    'failure.secret_not_set': { fields: advised, params: { name: 'string' } },
+    // An HTTP connection's test
+    'connection_check.http.base_url': { fields: message, params: {} },
+    'connection_check.http.busy': { fields: message, params: { host: 'string', status: 'number' } },
+    'connection_check.http.redirect': { fields: message, params: { host: 'string', status: 'number' } },
+    'connection_check.http.answers': { fields: message, params: { host: 'string', status: 'number' } }
 } as const satisfies Record<string, Saying>

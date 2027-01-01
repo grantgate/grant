@@ -40,7 +40,7 @@ function known({ id, params = {} }: Words) {
     const saying = (SAYINGS as Record<string, Saying>)[id]
 
     return Object.entries(saying?.params ?? {}).every(
-        ([name, kind]) => typeof kind === 'string' || kind.includes(String(params[name]))
+        ([name, kind]) => typeof kind === 'string' || kind.includes(String(params?.[name]))
     )
 }
 
@@ -98,7 +98,8 @@ export function shownWords(words: Words | Joined | undefined, field: string, eng
 
     // A string that joins several sentences names each of them, and is said only where each can be, and
     // something of it is in this language.
-    const list = words && ('id' in words ? [words] : words[field as keyof Joined])
+    const read = typeof words === 'object' && words !== null ? words : undefined
+    const list = read && ('id' in read ? [read] : read[field as keyof Joined])
     const parts = Array.isArray(list) ? list.map((part) => partShown(part, field, locale)) : []
     const whole =
         parts.every((part) => part !== undefined) && parts.some((part) => !part.lang) ? parts : undefined
@@ -107,10 +108,42 @@ export function shownWords(words: Words | Joined | undefined, field: string, eng
     const text = whole.map((part) => part.text).join(' ')
     const mixed = whole.some((part) => part.lang)
 
-    const quoting = words && 'id' in words ? apart(words, text) : undefined
+    const quoting = read && 'id' in read ? apart(read, text) : undefined
     const sentences = quoting ?? (mixed ? whole : undefined)
 
     return { text, lang: undefined, stop: '', ...(sentences && { parts: sentences }) }
+}
+
+/**
+ * A message and what to do about it kept as one string, as a connection's check is: in this language where each
+ * sentence of both is.
+ */
+export function shownCheck(words: Words | Joined | undefined, english: string): Omit<Shown, 'stop'> {
+    const locale = currentLocale()
+    if (locale === 'en') return { text: english, lang: undefined }
+
+    // What is stored may be of another shape: a hand edit, or a later server's.
+    const read = typeof words === 'object' && words !== null ? words : undefined
+    const named: unknown = !read ? [] : 'id' in read ? [read] : (read.message ?? [])
+    const advice: unknown = read && !('id' in read) ? (read.hint ?? []) : []
+    if (!Array.isArray(named) || !Array.isArray(advice)) return { text: english, lang: 'en' }
+
+    const said = [
+        ...named.map((part) => ({ part, shown: partShown(part, 'message', locale) })),
+        ...advice.map((part) => ({ part, shown: partShown(part, 'hint', locale) }))
+    ]
+    const parts = said.map(({ shown }) => shown)
+    const whole =
+        parts.every((part) => part !== undefined) && parts.some((part) => !part.lang) ? parts : undefined
+    if (!whole) return { text: english, lang: 'en' }
+
+    const text = whole.map((part) => part.text).join(' ')
+    // Somebody else's English is marked, whether a sentence of its own or quoted inside one of ours.
+    const sentences = whole.flatMap(
+        (shown, at) => (!shown.lang && apart(said[at]?.part, shown.text)) || [shown]
+    )
+
+    return { text, lang: undefined, ...(sentences.some((part) => part.lang) && { parts: sentences }) }
 }
 
 /** A string that joins several sentences: in this language only where each of them is. */
@@ -118,7 +151,7 @@ export function shownSentences(words: Words[] | undefined, english: string): Omi
     const locale = currentLocale()
     if (locale === 'en') return { text: english, lang: undefined }
 
-    const texts = words?.map((each) => translated(each, 'message', locale)) ?? []
+    const texts = Array.isArray(words) ? words.map((each) => translated(each ?? {}, 'message', locale)) : []
 
     return texts.length && texts.every((text) => text !== undefined)
         ? { text: texts.join(' '), lang: undefined }

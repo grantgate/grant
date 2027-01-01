@@ -6,8 +6,9 @@ import {
     type ConnectorContext,
     ConnectorError,
     checkFailure,
+    checkSaid,
     type HealthCheck,
-    saidOf
+    said
 } from '@grantgate/connector-sdk'
 import { baseUrlOf } from './url.ts'
 
@@ -17,19 +18,18 @@ export async function testHttp(ctx: ConnectorContext): Promise<HealthCheck[]> {
     const base = baseUrlOf(ctx.connection.config)
 
     if (!base) {
-        return [
-            {
-                id: 'settings',
-                status: 'fail',
-                message:
-                    'Set an https:// base URL without a user, query, #fragment, spaces, backslashes or . and .. segments.'
-            }
-        ]
+        const why = said('connection_check.http.base_url', {
+            message:
+                'Set an https:// base URL without a user, query, #fragment, spaces, backslashes or . and .. segments.'
+        })
+
+        return [{ id: 'settings', status: 'fail', ...why }]
     }
 
-    const check = (status: HealthCheck['status'], message: string): HealthCheck[] => [
-        { id: 'reach', status, message }
-    ]
+    const check = (
+        status: HealthCheck['status'],
+        why: Pick<HealthCheck, 'message' | 'words'>
+    ): HealthCheck[] => [{ id: 'reach', status, ...why }]
     let response: Response
 
     try {
@@ -43,16 +43,23 @@ export async function testHttp(ctx: ConnectorContext): Promise<HealthCheck[]> {
     } catch (error) {
         // What may pass by itself says nothing about the connection (D-11.29).
         return error instanceof ConnectorError
-            ? check(error.options.retryable ? 'warn' : 'fail', saidOf(error))
+            ? check(error.options.retryable ? 'warn' : 'fail', checkSaid(error))
             : check('fail', checkFailure(error, 'reach', ctx.log))
     }
 
     const { status } = response
+    const params = { host: base.host, status }
     const answered = `${base.host} answered HTTP ${status}`
 
     // 501 says that HEAD is not implemented, as 405 would: something is there.
     if (status === 429 || (status >= 500 && status !== 501)) {
-        return check('warn', `${answered}: it may be down or busy. Test again in a few minutes.`)
+        return check(
+            'warn',
+            said('connection_check.http.busy', {
+                params,
+                message: `${answered}: it may be down or busy. Test again in a few minutes.`
+            })
+        )
     }
 
     const location = response.headers.get('location')
@@ -66,9 +73,18 @@ export async function testHttp(ctx: ConnectorContext): Promise<HealthCheck[]> {
     ) {
         return check(
             'warn',
-            `${answered}, a redirect to another address, which actions do not follow. Set the base URL to the address that answers.`
+            said('connection_check.http.redirect', {
+                params,
+                message: `${answered}, a redirect to another address, which actions do not follow. Set the base URL to the address that answers.`
+            })
         )
     }
 
-    return check('ok', `${answered}. Each action sends its own credentials, so this test checks none.`)
+    return check(
+        'ok',
+        said('connection_check.http.answers', {
+            params,
+            message: `${answered}. Each action sends its own credentials, so this test checks none.`
+        })
+    )
 }

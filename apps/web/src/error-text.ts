@@ -31,7 +31,7 @@ function refused(error: unknown, field: 'detail' | 'hint', english: string | und
     const words = error.body.words as Words | Joined | undefined
     // A connector names its sentence as a message, which a refusal carries as its detail.
     const named: 'message' | typeof field =
-        field === 'detail' && words && isMessage(words) ? 'message' : field
+        field === 'detail' && typeof words === 'object' && words && isMessage(words) ? 'message' : field
 
     return { ...shownWords(words, named, english), field: named }
 }
