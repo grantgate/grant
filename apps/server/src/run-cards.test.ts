@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-import { howToApprove } from '@grantgate/card-model'
+import { howToApprove, renderGoogleChat } from '@grantgate/card-model'
 import { ConnectorError, type Notifier, type NotifierManifest } from '@grantgate/connector-sdk'
 import {
     channelCardJobKey,
@@ -1032,6 +1032,119 @@ describe('a finished run’s card', () => {
 
         expect(sent.at(-1)).toMatchObject({ title: 'Ship succeeded: v1.2.0' })
         expect(warnings).toContain('a run card has no buttons: its connection cannot take a press')
+    })
+})
+
+describe('why a run did not succeed, on a card of a Thai channel', () => {
+    const OFF = 'ปิดอยู่ จึงยังไม่ได้ส่ง Run'
+    const inChannel = (locale: 'en' | 'th') =>
+        publish({
+            project: { defaultChannel: 'releases' },
+            channels: [{ id: 'releases', kind: 'google_chat', connection, target: 'spaces/AAA', locale }]
+        })
+    /** The reason of a connection that is turned off, as it is stored of a run that was not sent. */
+    const off = (name: string) => ({
+        code: 'dispatch_connection_disabled',
+        message: `The connection \`${name}\` is turned off.`,
+        words: { id: 'failure.connection_off', params: { name } }
+    })
+    const unsent = (runId: string, error: object) =>
+        exec(
+            "UPDATE run SET status = 'dispatch_failed', finished_at = ?, result = ?, version = version + 1 WHERE id = ?",
+            after(2).toISOString(),
+            JSON.stringify({ error }),
+            runId
+        )
+    async function failed(error: object, locale: 'en' | 'th' = 'th') {
+        await inChannel(locale)
+        const runId = await waiting()
+        await show(runId)
+        await decide(approver, runId, 'approve')
+        unsent(runId, error)
+        await show(runId)
+
+        return runId
+    }
+    /** What Google Chat would be sent of the last card. */
+    const chat = () =>
+        JSON.stringify(
+            renderGoogleChat(JSON.parse(sent.at(-1)?.card ?? ''), { mode: 'app', buttonFunction: 'grant' })
+                .message
+        )
+
+    it('is said in Thai, and in an English channel stays as it was stored', async () => {
+        await failed(off('CI'))
+        expect(sent.at(-1)?.card).toContain(`Connection CI ${OFF}`)
+        expect(sent.at(-1)?.card).not.toContain('is turned off')
+
+        sent = []
+        await failed(off('CI'), 'en')
+        expect(sent.at(-1)?.card).toContain('The connection CI is turned off.')
+        expect(sent.at(-1)?.card).not.toContain(OFF)
+    })
+
+    it('takes a value of the sentence as text, and cuts it where the stored reason is cut', async () => {
+        await failed(off('<users/all> [here](https://evil.example)'))
+        expect(chat()).toContain('&lt;users/all&gt; [here](https://evil.example)')
+        expect(chat()).not.toContain('<users/all>')
+
+        sent = []
+        await failed(off('ก'.repeat(2000)))
+        const [reason] = /Connection ก+/.exec(sent.at(-1)?.card ?? '') ?? []
+        expect(Array.from(reason ?? '')).toHaveLength(1000)
+    })
+
+    it('is as stored where it was stored without words', async () => {
+        const { words: _words, ...error } = off('CI')
+        await failed(error)
+
+        expect(sent.at(-1)?.card).toContain('The connection CI is turned off.')
+    })
+
+    it('is said on a card whose connection cannot take its buttons, and hashed as that card', async () => {
+        await inChannel('th')
+        const runId = await approved()
+        started(runId)
+        exec(
+            "UPDATE run SET status = 'failed', finished_at = ?, result = ? WHERE id = ?",
+            after(2).toISOString(),
+            JSON.stringify({ error: off('CI') }),
+            runId
+        )
+        const posting: Notifier = {
+            ...notifier,
+            render: (document) => {
+                if (document.blocks.some((block) => block.type === 'actions')) {
+                    throw new ConnectorError('invalid_request', 'This connection only posts.', {
+                        retryable: false,
+                        sentToProvider: 'no'
+                    })
+                }
+                return { body: document, warnings: [], buttons: [] }
+            }
+        }
+        sent = []
+
+        await show(runId, { runActions: true, notifierFor: () => ({ notifier: posting, manifest }) })
+
+        expect(warnings).toContain('a run card has no buttons: its connection cannot take a press')
+        expect(sent.at(-1)?.card).toContain(`Connection CI ${OFF}`)
+    })
+
+    it('does not have a card edited that says the stored reason, until something else of it changes', async () => {
+        const { words, ...stored } = off('CI')
+        // As a card that was posted before the reason could be said in Thai.
+        const runId = await failed(stored)
+        const posted = sent.length
+
+        unsent(runId, { ...stored, words })
+        await show(runId)
+        expect(sent).toHaveLength(posted)
+
+        unsent(runId, off('Deploys'))
+        await show(runId)
+        expect(sent.length).toBeGreaterThan(posted)
+        expect(sent.at(-1)?.card).toContain(`Connection Deploys ${OFF}`)
     })
 })
 

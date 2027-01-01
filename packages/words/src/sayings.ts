@@ -336,6 +336,7 @@ export const SAYINGS = {
     'failure.check_url_search': { fields: hint, params: {} },
     'failure.check_run_name': { fields: hint, params: {} },
     'failure.time_passed': { fields: message, params: {} },
+    'failure.cancelled_unconfirmed': { fields: message, params: {} },
     'failure.accepted_expired': { fields: message, params: {} },
     'failure.unknown_expired': { fields: message, params: {} },
     'failure.search_failed_as': { fields: message, params: {} },

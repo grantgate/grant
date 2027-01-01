@@ -19,7 +19,7 @@ import {
     run,
     TOKEN
 } from './run-card.fixtures.ts'
-import { approvalButtons, runCardInput } from './run-card-input.ts'
+import { approvalButtons, type ReasonWording, runCardInput } from './run-card-input.ts'
 import { runReleaseSnapshot } from './run-release-snapshot.ts'
 
 /** The card as the channel would get it, and its text, one line for each thing it says. */
@@ -807,6 +807,39 @@ describe('why a run did not succeed', () => {
             'Next: Roll back with the last tag.',
             `Open in Grant <${PAGE}>`
         ])
+    })
+
+    it('is said in the channel’s language where it can be, and kept as stored beside that', () => {
+        const until = '2030-01-07T17:00:00.000Z'
+        const error = {
+            code: 'dispatch_frozen',
+            message: 'Frozen.',
+            hint: `Wait until ${until}.`,
+            instant: until
+        }
+        const facts = factsOf({ run: finished({ status: 'failed', result: { error } }) })
+        const channel = facts.config.channels[0] as Channel
+        const made = (wording?: ReasonWording) =>
+            runCardInput({ ...facts, channel, revision: 4, ...(wording && { wording }) })
+
+        // A time that the words write, and one in a sentence that stayed as it was stored.
+        const said = made(({ hint }, _locale, time) => ({
+            message: `**said** ${time(until)} ${TOKEN}`,
+            hint
+        }))
+        const reason = (input?: typeof said.input) =>
+            (input?.context.result as { error: string } | undefined)?.error
+
+        expect(reason(said.input)).toMatch(/^\*\*said\*\* 2030-01-0\d \d\d:00 \S+ \[REDACTED:/)
+        expect(reason(said.input)).not.toContain(until)
+        expect(reason(said.unworded)).toMatch(/^Frozen\. Wait until 2030-01-0\d \d\d:00 \S+\.$/)
+        expect(said.unworded).toEqual({
+            ...said.input,
+            context: { ...said.input.context, result: expect.objectContaining({ title: expect.any(String) }) }
+        })
+        // Nothing to keep beside it where the words change nothing.
+        expect(made(({ message, hint }) => ({ message, hint })).unworded).toBeUndefined()
+        expect(made().unworded).toBeUndefined()
     })
 
     it('says it on the approval card of a request that was never sent', () => {

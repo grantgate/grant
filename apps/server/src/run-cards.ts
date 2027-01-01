@@ -76,6 +76,7 @@ import {
 import { type CardJudgement, cardJudgement } from './card-judgement.ts'
 import { logFields } from './error-text.ts'
 import { DeferJob, type JobHandler, PermanentJobError } from './jobs.ts'
+import { reasonWording } from './reason-words.ts'
 import {
     type RunCardRead,
     type RunCardStore,
@@ -267,8 +268,9 @@ export function drawRunCard(
     // Links, which a webhook and a connection that only posts can take too. An archived project has none.
     const links = archived ? undefined : approvalButtons({ ...facts, placement, now, baseUrl }, channel)
     const buttons = presses ?? links
-    const { input, warnings } = runCardInput({
+    const { input, warnings, unworded } = runCardInput({
         ...facts,
+        wording: reasonWording,
         placement,
         now,
         baseUrl,
@@ -278,6 +280,7 @@ export function drawRunCard(
     })
     let document = renderCard(template, input)
     let message: RenderedMessage
+    let pressable = true
 
     try {
         message = card.notifier.render(document, { mode })
@@ -286,6 +289,7 @@ export function drawRunCard(
         const refused = error instanceof ConnectorError && error.code === 'invalid_request'
 
         if (!presses || !refused) throw error
+        pressable = false
         document = renderCard(template, { ...input, buttons: { auto: [] } })
         message = card.notifier.render(document, { mode })
         log.warn(
@@ -293,7 +297,11 @@ export function drawRunCard(
             'a run card has no buttons: its connection cannot take a press'
         )
     }
-    const hash = hashOf(card, document, { connection, mode, target: channel.target })
+    // Hashed with a reason as stored, so that no card is edited only because it can now be said in Thai.
+    const hashed = unworded
+        ? renderCard(template, pressable ? unworded : { ...unworded, buttons: { auto: [] } })
+        : document
+    const hash = hashOf(card, hashed, { connection, mode, target: channel.target })
 
     for (const { code, path, message: said } of [...warnings, ...document.warnings, ...message.warnings]) {
         log.warn(

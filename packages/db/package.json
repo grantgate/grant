@@ -33,6 +33,7 @@
     "dependencies": {
         "@grantgate/config-model": "workspace:*",
         "@grantgate/core": "workspace:*",
+        "@grantgate/words": "workspace:*",
         "drizzle-orm": "1.0.0-rc.6",
         "better-sqlite3": "13.2.0",
         "pg": "8.23.1"
