@@ -15,6 +15,7 @@ import {
     type AuditStore,
     type ConfigStore
 } from '@grantgate/db'
+import { type ParamsOf, said, type Words } from '@grantgate/words'
 import { type Context, Hono } from 'hono'
 import type { z } from 'zod'
 import { describe } from './api-docs.ts'
@@ -52,13 +53,69 @@ const FILTER_NAMES: Record<string, string> = {
 
 const FILTERS = ['project', 'actor', 'action', 'from', 'to', 'limit', 'cursor'] as const
 
+type Why =
+    | { of: 'repeated'; filter: string }
+    | { of: 'actor' | 'project' | 'limit'; max: number }
+    | { of: 'actor_kind'; kinds: string[] }
+    | { of: 'time'; filter: 'From' | 'To' }
+    | { of: 'action' | 'order' | 'cursor' }
+
+/** What is wrong with each filter, for several at once: the first reason where one has two. */
+function eachWrong(why: readonly Why[]) {
+    const wrong = Object.fromEntries(FILTERS.map((name) => [name as string, 'none']))
+
+    for (const one of why) {
+        const filter =
+            one.of === 'repeated' || one.of === 'time'
+                ? one.filter.toLowerCase()
+                : one.of === 'order'
+                  ? 'from'
+                  : one.of === 'actor_kind'
+                    ? 'actor'
+                    : one.of
+        if (wrong[filter] === 'none') wrong[filter] = one.of
+    }
+
+    // Each filter is given only reasons of its own, which the registry lists.
+    return wrong as ParamsOf<'validation.failed.audit_filters'>
+}
+
+/** What names the refusal: one filter's own reason, or that several cannot be used. */
+function filterWords(why: readonly Why[], detail: string): Words {
+    const answer = { title: 'Invalid filter', detail }
+    const [one, second] = why
+    if (!one || second) {
+        return said('validation.failed.audit_filters', { params: eachWrong(why), ...answer }).words
+    }
+
+    switch (one.of) {
+        case 'repeated': {
+            const params = { filter: one.filter as 'Project' }
+            return said('validation.failed.audit_repeated', { params, ...answer }).words
+        }
+        case 'actor':
+            return said('validation.failed.audit_actor', { params: { max: one.max }, ...answer }).words
+        case 'project':
+            return said('validation.failed.audit_project', { params: { max: one.max }, ...answer }).words
+        case 'limit':
+            return said('validation.failed.audit_limit', { params: { max: one.max }, ...answer }).words
+        case 'actor_kind':
+            return said('validation.failed.audit_actor_kind', { params: { kinds: one.kinds }, ...answer })
+                .words
+        case 'time':
+            return said('validation.failed.audit_time', { params: { filter: one.filter }, ...answer }).words
+        default:
+            return said(`validation.failed.audit_${one.of}`, answer).words
+    }
+}
+
 /**
  * An actor id given as `user:<id>`, `token:<id>` or by itself (a person). A UUID is lowered as it enters,
  * so it matches what is stored. The kind, when given, is kept: it filters too.
  */
-function readActor(value: string): { id: string; type?: AuditActorType } | { error: string } {
+function readActor(value: string): { id: string; type?: AuditActorType } | { error: string; why: Why } {
     if (!value || value.length > MAX_ID || UNSTORABLE.test(value))
-        return { error: `An actor id of 1 to ${MAX_ID} characters.` }
+        return { error: `An actor id of 1 to ${MAX_ID} characters.`, why: { of: 'actor', max: MAX_ID } }
 
     const colon = value.indexOf(':')
 
@@ -66,8 +123,12 @@ function readActor(value: string): { id: string; type?: AuditActorType } | { err
 
     const kind = value.slice(0, colon)
     const id = value.slice(colon + 1)
-    if (!(AUDIT_ACTOR_TYPES as readonly string[]).includes(kind) || !id)
-        return { error: `A kind from ${AUDIT_ACTOR_TYPES.join(', ')}, or an id.` }
+    if (!(AUDIT_ACTOR_TYPES as readonly string[]).includes(kind) || !id) {
+        return {
+            error: `A kind from ${AUDIT_ACTOR_TYPES.join(', ')}, or an id.`,
+            why: { of: 'actor_kind', kinds: [...AUDIT_ACTOR_TYPES] }
+        }
+    }
 
     return { id: cursorUuid(id) ?? id, type: kind as AuditActorType }
 }
@@ -79,15 +140,25 @@ const readTime = (value: string) => {
     return Number.isNaN(at.getTime()) ? null : cursorTime(at.toISOString())
 }
 
-const notFound = (c: Context, detail: string) =>
-    problem(c, { status: 404, code: 'not_found', title: 'Not found', detail })
+const notFound = (c: Context, project: string) =>
+    problem(c, {
+        status: 404,
+        code: 'not_found',
+        ...said('not_found.audit_project', {
+            params: { project },
+            title: 'Not found',
+            detail: `There is no project ${project} in this organization.`
+        })
+    })
 
-const hidden = (c: Context) =>
-    forbidden(
-        c,
-        'audit.read',
-        'Name a project where you have audit.read, with ?project=, or ask an owner or admin of the organization to give you audit.read in it.'
-    )
+const hidden = (c: Context) => {
+    const { detail, words } = said('auth.forbidden.audit', {
+        title: 'Needs audit.read',
+        detail: 'Name a project where you have audit.read, with ?project=, or ask an owner or admin of the organization to give you audit.read in it.'
+    })
+
+    return forbidden(c, 'audit.read', detail, words)
+}
 
 export function auditRoutes({ auth, store, clock }: AuditRouteOptions): Hono {
     const app = new Hono()
@@ -98,12 +169,16 @@ export function auditRoutes({ auth, store, clock }: AuditRouteOptions): Hono {
         if (!allowed.ok) return allowed.response
 
         const errors: FilterError[] = []
-        const refuse = (pointer: string, message: string) =>
+        const why: Why[] = []
+        const refuse = (pointer: string, message: string, reason: Why) => {
             errors.push({ pointer, code: 'invalid', message })
+            why.push(reason)
+        }
 
         for (const name of FILTERS) {
             if ((c.req.queries(name)?.length ?? 0) < 2) continue
-            refuse(`/${name}`, 'Given more than once: send it once.')
+            const filter = FILTER_NAMES[`/${name}`] as string
+            refuse(`/${name}`, 'Given more than once: send it once.', { of: 'repeated', filter })
         }
 
         const project = c.req.query('project')
@@ -116,43 +191,53 @@ export function auditRoutes({ auth, store, clock }: AuditRouteOptions): Hono {
         const action =
             chosen !== undefined && (AUDIT_ACTIONS as readonly string[]).includes(chosen) ? chosen : undefined
         if (chosen !== undefined && action === undefined)
-            refuse('/action', `One of ${AUDIT_ACTIONS.join(', ')}.`)
+            refuse('/action', `One of ${AUDIT_ACTIONS.join(', ')}.`, { of: 'action' })
         if (actor !== undefined) {
             const read = readActor(actor)
-            if ('error' in read) refuse('/actor', read.error)
+            if ('error' in read) refuse('/actor', read.error, read.why)
             else {
                 actorId = read.id
                 actorType = read.type
             }
         }
         if (project !== undefined && (!project || project.length > MAX_ID || UNSTORABLE.test(project)))
-            refuse('/project', `An id or slug of 1 to ${MAX_ID} characters.`)
+            refuse('/project', `An id or slug of 1 to ${MAX_ID} characters.`, { of: 'project', max: MAX_ID })
 
         const from = fromValue === undefined ? undefined : readTime(fromValue)
         const to = toValue === undefined ? undefined : readTime(toValue)
         if (fromValue !== undefined && from === null)
-            refuse('/from', 'An ISO 8601 time with seconds and a zone, as 2026-12-01T10:00:00Z.')
+            refuse('/from', 'An ISO 8601 time with seconds and a zone, as 2026-12-01T10:00:00Z.', {
+                of: 'time',
+                filter: 'From'
+            })
         if (toValue !== undefined && to === null)
-            refuse('/to', 'An ISO 8601 time with seconds and a zone, as 2026-12-01T10:00:00Z.')
-        if (from && to && from > to) refuse('/from', 'Must not be later than to.')
+            refuse('/to', 'An ISO 8601 time with seconds and a zone, as 2026-12-01T10:00:00Z.', {
+                of: 'time',
+                filter: 'To'
+            })
+        if (from && to && from > to) refuse('/from', 'Must not be later than to.', { of: 'order' })
 
         const limit = Number(c.req.query('limit') ?? DEFAULT_LIMIT)
         if (!Number.isInteger(limit) || limit < 1 || limit > AUDIT_LIMIT)
-            refuse('/limit', `From 1 to ${AUDIT_LIMIT}.`)
+            refuse('/limit', `From 1 to ${AUDIT_LIMIT}.`, { of: 'limit', max: AUDIT_LIMIT })
 
         const after = readCursor(c)
-        if (after === null) refuse('/cursor', 'Not a cursor Grant gave.')
+        if (after === null) refuse('/cursor', 'Not a cursor Grant gave.', { of: 'cursor' })
 
-        if (errors.length)
+        if (errors.length) {
+            const detail = `Change ${errors
+                .map(({ pointer, message }) => `${FILTER_NAMES[pointer]} (${message.replace(/\.$/, '')})`)
+                .join(' and ')}, then list again.`
+
             return problem(c, {
                 status: 422,
                 code: 'validation.failed',
                 title: 'Invalid filter',
-                detail: `Change ${errors
-                    .map(({ pointer, message }) => `${FILTER_NAMES[pointer]} (${message.replace(/\.$/, '')})`)
-                    .join(' and ')}, then list again.`,
+                detail,
+                words: filterWords(why, detail),
                 errors
             })
+        }
 
         const orgId = allowed.access.orgId
         let projectId: string | undefined
@@ -160,14 +245,16 @@ export function auditRoutes({ auth, store, clock }: AuditRouteOptions): Hono {
 
         if (project !== undefined) {
             const found = await store.findProject(orgId, project)
-            if (!found) return notFound(c, `There is no project ${project} in this organization.`)
+            if (!found) return notFound(c, project)
             const access = await inProject(allowed.access, store, found.id, clock.now())
-            if (!access.permissions.has('audit.read'))
-                return forbidden(
-                    c,
-                    'audit.read',
-                    'You have no audit.read in that project. Ask a project admin to give you a project role that has it.'
-                )
+            if (!access.permissions.has('audit.read')) {
+                const { detail, words } = said('auth.forbidden.audit_project', {
+                    title: 'Needs audit.read',
+                    detail: 'You have no audit.read in that project. Ask a project admin to give you a project role that has it.'
+                })
+
+                return forbidden(c, 'audit.read', detail, words)
+            }
             projectId = found.id
         } else if (!orgWide) {
             return hidden(c)
