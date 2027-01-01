@@ -5091,15 +5091,15 @@
         },
         "limiting_list": {
             "message": "Google Chat กำลังจำกัดคำขอดูรายการ space ที่ app อยู่",
-            "hint": "Chat รับได้ประมาณหนึ่งข้อความต่อวินาทีต่อ space"
+            "hint": "ทดสอบ Connection อีกครั้งในอีกหนึ่งนาที"
         },
         "invalid_list_request": {
             "message": "Google Chat ไม่รับคำขอดูรายการ space ที่ app อยู่ เพราะไม่ถูกต้อง",
-            "hint": "ตรวจชื่อ space มีรูปแบบ spaces/AAAA และผู้ใช้มีรูปแบบ users/123"
+            "hint": "เรื่องนี้ไม่ได้เกิดจากการตั้งค่าของ Channel ทดสอบ Connection อีกครั้ง ถ้ายังไม่สำเร็จ ให้ตรวจว่ามี proxy ระหว่าง Grant กับ chat.googleapis.com ที่แก้คำขอหรือไม่"
         },
         "list_not_found": {
             "message": "ไม่พบรายการ space ที่ app อยู่ ใน Google Chat",
-            "hint": "ตรวจชื่อ space ของ Channel เช่น spaces/AAAA และตรวจว่า space ยังอยู่"
+            "hint": "เรื่องนี้ไม่ได้เกิดจากการตั้งค่าของ Channel ทดสอบ Connection อีกครั้ง ถ้ายังไม่สำเร็จ ให้ตรวจว่ามี proxy ระหว่าง Grant กับ chat.googleapis.com ที่แก้คำขอหรือไม่"
         },
         "token_not_accepted": {
             "message": "Google Chat ไม่รับ access token ของ Grant แม้เข้าสู่ระบบใหม่แล้ว",

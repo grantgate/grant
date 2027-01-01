@@ -66,6 +66,20 @@ describe('a refusal of Google Chat', () => {
         expect(untold({ message: thrown.message, hint, words })).toEqual([])
     })
 
+    const NOT_THE_CHANNEL =
+        'This does not come from a channel’s settings. Test the connection again; if it keeps failing, check for a proxy between Grant and chat.googleapis.com that changes requests.'
+
+    it.each<[number, string, string]>([
+        [429, 'Google Chat is limiting requests for spaces/AAAA.', 'Test the connection again in a minute.'],
+        [400, 'Google Chat refused the request for spaces/AAAA as invalid.', NOT_THE_CHANNEL],
+        [404, 'The list of the spaces the app is in was not found in Google Chat.', NOT_THE_CHANNEL]
+    ])('advises what fits a list of spaces answered %s', async (status, message, hint) => {
+        const thrown = await refused('google_chat.spaces', error(status))
+
+        expect(thrown.message).toBe(message)
+        expect(thrown.options.hint).toBe(hint)
+    })
+
     it('names a status it has no sentence of its own for', async () => {
         const thrown = await refused('google_chat.post', error(500))
 
