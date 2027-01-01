@@ -1605,6 +1605,7 @@ export const SAYINGS = {
         fields: message,
         params: { project: 'string', name: 'string' }
     },
+    'connection_check.own_address.late': { fields: message, params: { channels: 'number' } },
     'connection_check.own_address.wrong': {
         fields: message,
         params: { project: 'string', name: 'string', service: 'string' }

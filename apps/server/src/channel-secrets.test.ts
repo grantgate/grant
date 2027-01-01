@@ -11,9 +11,15 @@ import { ConnectorError, type ConnectorModule, type Notifier } from '@grantgate/
 import { createTestContext, fakeGoogleChat } from '@grantgate/connector-sdk/testing'
 import { uuidv7Generator } from '@grantgate/core'
 import { type ConnectionChannel, openSqlite } from '@grantgate/db'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { cardNotifiers } from './card-notifier.ts'
-import { type ConnectorRuntimeOptions, memoryKv, testConnection } from './connector-runtime.ts'
+import {
+    type ConnectorRuntimeOptions,
+    memoryKv,
+    OWN_READS_MS,
+    TEST_TIMEOUT_MS,
+    testConnection
+} from './connector-runtime.ts'
 import { logFields } from './error-text.ts'
 import { projectSecretVault } from './project-secret-vault.ts'
 import { createSecretVault } from './secret-vault.ts'
@@ -344,14 +350,19 @@ describe('a test of a connection whose channels read a project’s address', () 
 
         const result = await run([channel(web, 'web', 'releases')])
 
-        expect(result.status).toBe('error')
-        expect(result.detail).toBe(
-            'The value the project web keeps of ROOM_HOOK is not a webhook URL of Google Chat. Set it again on that project’s Secrets page. Used by web/releases.'
-        )
-        expect(result.words).toMatchObject({
-            message: [{ id: 'connection_check.own_address.wrong', params: { project: 'web' } }],
-            hint: [{ id: 'connection_check.used_by', params: { channels: ['web/releases'] } }]
-        })
+        // A warning: the connection is every project's that may use it, and it works.
+        expect(result.status).toBe('degraded')
+        expect(webhooks(result.checks)).toMatchObject([
+            {
+                status: 'warn',
+                message:
+                    'The value the project web keeps of ROOM_HOOK is not a webhook URL of Google Chat. Set it again on that project’s Secrets page. Used by web/releases.',
+                words: {
+                    message: [{ id: 'connection_check.own_address.wrong', params: { project: 'web' } }],
+                    hint: [{ id: 'connection_check.used_by', params: { channels: ['web/releases'] } }]
+                }
+            }
+        ])
         expect(JSON.stringify([result, logged])).not.toContain('SECRETPART')
     })
 
@@ -396,5 +407,126 @@ describe('a test of a connection whose channels read a project’s address', () 
         )
 
         expect(webhooks(checks)[0]?.message).toMatch(/Used by web\/c-0, .*web\/c-9 and 2 more\.$/)
+    })
+})
+
+describe('the time a test of a connection has for what projects keep', () => {
+    const channel = (channelId: string, target: string) => ({
+        projectId: web,
+        projectSlug: 'web',
+        channelId,
+        mode: 'webhook',
+        target
+    })
+
+    /** The runtime over a database that answers for a project's value of `slow` only when told to. */
+    const stalling = (slow: string) => {
+        const asked: string[] = []
+        let answer = () => {}
+        const held = new Promise<void>((resolve) => {
+            answer = resolve
+        })
+        const over: ConnectorRuntimeOptions = {
+            ...runtime,
+            store: {
+                readConnectionSecret: (...args) => store.readConnectionSecret(...args),
+                readProjectSecret: (scope, place) => {
+                    asked.push(place.name)
+
+                    return place.name === slow
+                        ? held.then(() => store.readProjectSecret(scope, place))
+                        : store.readProjectSecret(scope, place)
+                }
+            }
+        }
+
+        return { over, asked, answer }
+    }
+    const test = async (
+        over: ConnectorRuntimeOptions,
+        channels: ConnectionChannel[],
+        stop?: AbortSignal,
+        module: ConnectorModule = googleChat
+    ) =>
+        testConnection(over, module, await connection(), stop, {
+            connectionChannels: async () => channels
+        })
+
+    afterEach(() => vi.useRealTimers())
+
+    it('counts those not read in time, and judges them by nothing', async () => {
+        await keep('FIRST_HOOK', chat.webhookUrl('spaces/OWN'))
+        const { over, asked, answer } = stalling('SLOW_HOOK')
+        const row = await connection()
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+
+        const testing = testConnection(over, googleChat, row, undefined, {
+            connectionChannels: async () => [
+                channel('a', 'FIRST_HOOK'),
+                channel('b', 'SLOW_HOOK'),
+                channel('c', 'LATER_HOOK')
+            ]
+        })
+        await vi.advanceTimersByTimeAsync(OWN_READS_MS)
+        const result = await testing
+        const checks = result?.checks ?? []
+
+        // Neither as missing nor as wrong: each may have a value of its project's own.
+        expect(checks.map(({ id }) => id).filter((id) => id.startsWith('webhook:'))).toEqual([
+            'webhook:web:FIRST_HOOK'
+        ])
+        expect(checks.find(({ id }) => id === 'own_addresses')).toMatchObject({
+            status: 'ok',
+            message:
+                'Channels not checked, as the webhook URLs their projects keep were not read in time: 2. Test again.',
+            words: { id: 'connection_check.own_address.late', params: { channels: 2 } }
+        })
+        expect(checks.filter(({ status }) => status === 'fail')).toEqual([])
+        // The read left behind answers at last, and nothing more is asked.
+        answer()
+        vi.useRealTimers()
+        await new Promise((resolve) => setTimeout(resolve, 20))
+        expect(asked).toEqual(['FIRST_HOOK', 'SLOW_HOOK'])
+        expect(OWN_READS_MS).toBeLessThan(TEST_TIMEOUT_MS)
+    })
+
+    it('stops at the caller’s signal, and asks for no other value', async () => {
+        const { over, asked } = stalling('SLOW_HOOK')
+        const caller = new AbortController()
+        const asks = vi.fn(async () => [])
+        const testing = test(over, [channel('a', 'SLOW_HOOK'), channel('b', 'LATER_HOOK')], caller.signal, {
+            ...googleChat,
+            test: asks
+        })
+        const failed = failureOf(testing)
+
+        await vi.waitFor(() => expect(asked).toEqual(['SLOW_HOOK']))
+        const reason = new Error('the job is out of time')
+        caller.abort(reason)
+
+        expect(await failed).toBe(reason)
+        expect(asked).toEqual(['SLOW_HOOK'])
+        expect(asks).not.toHaveBeenCalled()
+    })
+
+    it('reads nothing for a caller that has stopped already', async () => {
+        const { over, asked } = stalling('SLOW_HOOK')
+        const reason = new Error('shutting down')
+
+        await expect(test(over, [channel('a', 'SLOW_HOOK')], AbortSignal.abort(reason))).rejects.toBe(reason)
+        expect(asked).toEqual([])
+    })
+
+    it('says how many channels were read, with those it judged itself', async () => {
+        await keep('ROOM_HOOK', chat.webhookUrl('spaces/OWN'))
+
+        const result = await test(
+            runtime,
+            Array.from({ length: 501 }, (_, index) => channel(`c-${index}`, 'ROOM_HOOK'))
+        )
+
+        expect(result?.checks.find(({ id }) => id === 'channels')?.message).toBe(
+            'Channels after the first 500 were not read, so where they send is not checked.'
+        )
     })
 })

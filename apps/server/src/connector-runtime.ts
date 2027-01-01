@@ -29,6 +29,7 @@ import { keepsProjectSecrets, projectKeepsAddress } from './connection-form.ts'
 import { errorFields, grantText, logFields, withCode } from './error-text.ts'
 import { projectSecretSlot } from './project-secret-vault.ts'
 import type { SecretVault } from './secret-vault.ts'
+import { within } from './within.ts'
 
 export interface ConnectorRuntimeOptions {
     store: Pick<ConnectionStore, 'readConnectionSecret'> & Pick<ProjectSecretStore, 'readProjectSecret'>
@@ -46,6 +47,9 @@ export interface ConnectorRuntimeOptions {
  * time (JOB_TIMEOUT_MS), so a health check finds what the Test button would, not a job cut short.
  */
 export const TEST_TIMEOUT_MS = 40_000
+
+/** Of that, at most this long to read what projects keep of their own: the connector's test has the rest. */
+export const OWN_READS_MS = 10_000
 
 /** How often the cache drops the expired entries that nothing asked for. */
 const SWEEP_MS = 60_000
@@ -470,40 +474,58 @@ function ownCheck(
 /**
  * The webhook channels whose project keeps the address of its own are judged here, by that value, as a card
  * is sent to it; `left` are the others, for the connector to check by the connection's secrets. Said of each
- * is the project and the name, never the value.
+ * is the project and the name, never the value. One project's trouble is a warning: the connection works, and
+ * every project that may use it sees its status. A channel whose project was not asked in time is judged by
+ * no one, as it may have a value of its own, and counted.
  */
 async function checkOwnAddresses(
     options: ConnectorRuntimeOptions,
     manifest: ConnectorManifest,
     connection: ReadConnection,
-    channels: readonly ConnectionChannel[]
+    channels: readonly ConnectionChannel[],
+    stop: AbortSignal
 ) {
     const address = manifest.notifier?.webhookSecret
     const left: ConnectionChannel[] = []
-    /** By project and name: what the value read as, or undefined where the project keeps none. */
-    const read = new Map<string, { value: string } | { error: ConnectorError } | undefined>()
     const judged = new Map<string, { channel: ConnectionChannel; channels: string[] }>()
     const { readOwn } = secretsOf(options, connection)
+    /** The channels whose project may keep a value of its own, each with what that value is asked by. */
+    const asked: { channel: ConnectionChannel; key: string }[] = []
 
     for (const channel of channels) {
-        const { projectId, projectSlug, channelId, mode, target } = channel
+        const { projectId, mode, target } = channel
 
-        if (!address || mode !== 'webhook' || !projectKeepsAddress(manifest, target)) {
-            left.push(channel)
-            continue
-        }
+        if (!address || mode !== 'webhook' || !projectKeepsAddress(manifest, target)) left.push(channel)
+        else asked.push({ channel, key: JSON.stringify([projectId, target]) })
+    }
 
-        const key = JSON.stringify([projectId, target])
+    /** By project and name: what the value read as, or undefined where the project keeps none. */
+    const answers = new Map<string, { value: string } | { error: ConnectorError } | undefined>()
 
-        if (!read.has(key)) {
+    await within(OWN_READS_MS, stop, async (late) => {
+        for (const { channel, key } of asked) {
+            if (late()) return
+            if (answers.has(key)) continue
+
             try {
-                const value = await readOwn(projectId, target)
-                read.set(key, value === undefined ? undefined : { value })
+                const value = await readOwn(channel.projectId, channel.target)
+                answers.set(key, value === undefined ? undefined : { value })
             } catch (error) {
                 // Opening and reading fail as a ConnectorError, in Grant's words; anything else is a bug.
                 if (!(error instanceof ConnectorError)) throw error
-                read.set(key, { error })
+                answers.set(key, { error })
             }
+        }
+    })
+
+    // As it is now: a read left behind may still answer.
+    const read = new Map(answers)
+    let unasked = 0
+
+    for (const { channel, key } of asked) {
+        if (!read.has(key)) {
+            unasked += 1
+            continue
         }
 
         if (!read.get(key)) {
@@ -512,7 +534,7 @@ async function checkOwnAddresses(
         }
 
         const known = judged.get(key) ?? { channel, channels: [] }
-        known.channels.push(`${projectSlug}/${channelId}`)
+        known.channels.push(`${channel.projectSlug}/${channel.channelId}`)
         judged.set(key, known)
     }
 
@@ -530,7 +552,7 @@ async function checkOwnAddresses(
 
             return ownCheck(
                 id,
-                told.retryable ? 'warn' : 'fail',
+                'warn',
                 channels,
                 [lead, { message: found.error.message, words: told.words }],
                 told.hint === undefined ? [] : [{ hint: told.hint, words: told.words }]
@@ -552,8 +574,18 @@ async function checkOwnAddresses(
             message: `The value the project ${project} keeps of ${name} is not a webhook URL of ${service}. Set it again on that project’s Secrets page.`
         })
 
-        return ownCheck(id, 'fail', channels, [wrong])
+        return ownCheck(id, 'warn', channels, [wrong])
     })
+
+    // Time running out says nothing of the connection: it is told, and left to the next test.
+    if (unasked > 0) {
+        const late = said('connection_check.own_address.late', {
+            params: { channels: unasked },
+            message: `Channels not checked, as the webhook URLs their projects keep were not read in time: ${unasked}. Test again.`
+        })
+
+        checks.push({ id: 'own_addresses', status: 'ok', message: late.message, words: late.words })
+    }
 
     return { checks, left }
 }
@@ -582,33 +614,30 @@ export async function testConnection(
                   connection.projectIds
               )
             : []
+    // The test's time starts here: reading what projects keep is part of it.
+    const limit = AbortSignal.timeout(TEST_TIMEOUT_MS)
+    const stop = signal ? AbortSignal.any([limit, signal]) : limit
     // With nothing to judge here, the connector's test starts at once.
     const read = channels.slice(0, CHANNELS_READ)
     const own = module.manifest.notifier?.webhookSecret
-        ? await checkOwnAddresses(options, module.manifest, connection, read)
+        ? await checkOwnAddresses(options, module.manifest, connection, read, stop)
         : { checks: [], left: read }
+
+    // Stopped by the caller while they were read: nothing more is asked of anyone.
+    signal?.throwIfAborted()
     const uses = {
         channels: own.left.map(({ projectSlug, channelId, mode, target }) => ({
             mode: mode as ChannelMode,
             address: target,
             usedBy: `${projectSlug}/${channelId}`
         })),
-        ...(channels.length > CHANNELS_READ && { more: true })
+        ...(channels.length > CHANNELS_READ && { more: true, read: read.length })
     }
 
     let checks: HealthCheck[]
 
     try {
-        checks = await module.test(
-            connectorContext(
-                options,
-                connection,
-                signal
-                    ? AbortSignal.any([AbortSignal.timeout(TEST_TIMEOUT_MS), signal])
-                    : AbortSignal.timeout(TEST_TIMEOUT_MS)
-            ),
-            uses
-        )
+        checks = await module.test(connectorContext(options, connection, stop), uses)
     } catch (error) {
         // Stopped by the caller (a job out of time, a shutdown): that says nothing about the connection, so
         // there is no result to record.
