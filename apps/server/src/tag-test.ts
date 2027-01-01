@@ -182,12 +182,9 @@ export function tagTestRoutes(ports: ConfigToolPorts): Hono {
     const rate = rateLimit({ max: PER_MINUTE, windowMs: 60_000, clock })
     // Patterns run on this process's one thread: a second test beside one would take as much of it again.
     let testing = false
-    const later = (c: Context, detail: string, seconds: number) =>
-        problem(
-            c,
-            { status: 429, code: 'rate_limited', title: 'Too many tag tests', detail },
-            { 'retry-after': String(seconds) }
-        )
+    const title = 'Too many tag tests'
+    const later = (c: Context, answer: { title: string; detail: string; words: Words }, seconds: number) =>
+        problem(c, { status: 429, code: 'rate_limited', ...answer }, { 'retry-after': String(seconds) })
 
     app.post('/:project/release-types/test', describe(api.testTags, testBody))
     app.post(
@@ -198,8 +195,11 @@ export function tagTestRoutes(ports: ConfigToolPorts): Hono {
                 problem(c, {
                     status: 413,
                     code: 'request.too_large',
-                    title: 'Body too large',
-                    detail: `Send at most ${MAX_TAGS} tags, in a body of at most ${MAX_BODY / 1024} KB.`
+                    ...said('request.too_large.tag_test', {
+                        params: { tags: MAX_TAGS, kb: MAX_BODY / 1024 },
+                        title: 'Body too large',
+                        detail: `Send at most ${MAX_TAGS} tags, in a body of at most ${MAX_BODY / 1024} KB.`
+                    })
                 })
         }),
         async (c) => {
@@ -210,7 +210,11 @@ export function tagTestRoutes(ports: ConfigToolPorts): Hono {
             if (!rate.take(before.userId)) {
                 return later(
                     c,
-                    `You can send up to ${PER_MINUTE} tag tests per minute. Wait a minute, then send this one again.`,
+                    said('rate_limited.tag_tests', {
+                        params: { max: PER_MINUTE },
+                        title,
+                        detail: `You can send up to ${PER_MINUTE} tag tests per minute. Wait a minute, then send this one again.`
+                    }),
                     60
                 )
             }
@@ -220,8 +224,11 @@ export function tagTestRoutes(ports: ConfigToolPorts): Hono {
                 return problem(c, {
                     status: 422,
                     code: 'validation.failed',
-                    title: 'The test is not valid',
-                    detail: `Send {"tags": ["v1.2.3"]} with 1 to ${MAX_TAGS} tags, and "config": "published" to test what is published.`,
+                    ...said('validation.failed.tag_test', {
+                        params: { tags: MAX_TAGS },
+                        title: 'The test is not valid',
+                        detail: `Send {"tags": ["v1.2.3"]} with 1 to ${MAX_TAGS} tags, and "config": "published" to test what is published.`
+                    }),
                     errors: body.issues
                 })
             }
@@ -236,7 +243,14 @@ export function tagTestRoutes(ports: ConfigToolPorts): Hono {
             const { releaseTypes } = read.config
 
             if (testing) {
-                return later(c, 'Another tag test is running. Send this one again in a few seconds.', 5)
+                return later(
+                    c,
+                    said('rate_limited.tag_test_running', {
+                        title,
+                        detail: 'Another tag test is running. Send this one again in a few seconds.'
+                    }),
+                    5
+                )
             }
             testing = true
             const results: z.infer<typeof api.tagResult>[] = []
@@ -269,8 +283,11 @@ export function tagTestRoutes(ports: ConfigToolPorts): Hono {
                 return problem(c, {
                     status: 422,
                     code: 'release.test_too_slow',
-                    title: 'The patterns are too slow',
-                    detail: `Testing these tags took more than ${TIME_BUDGET_MS / 1000} seconds, so it was stopped. A tag or version pattern here is very slow to match: shorten it (long repetitions such as {0,1000} are the usual cause), or send fewer tags.`
+                    ...said('release.test_too_slow', {
+                        params: { seconds: TIME_BUDGET_MS / 1000 },
+                        title: 'The patterns are too slow',
+                        detail: `Testing these tags took more than ${TIME_BUDGET_MS / 1000} seconds, so it was stopped. A tag or version pattern here is very slow to match: shorten it (long repetitions such as {0,1000} are the usual cause), or send fewer tags.`
+                    })
                 })
             } finally {
                 testing = false

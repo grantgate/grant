@@ -169,16 +169,56 @@ describe('trying the routes of a draft', () => {
         expect(answer.body.detail).toBeTruthy()
     })
 
+    it('names a status the event is not read with, and what is not there where nothing is', async () => {
+        const document = await published()
+        const why = async (asked: object) => {
+            const { body } = await tried({ document, ...asked })
+
+            return (body as { words?: { detail: unknown[] } }).words?.detail
+        }
+
+        expect(await why({ ...ready, status: 'failed' })).toEqual([
+            { id: 'route.test.status', params: { event: 'release.ready', statuses: ['ready'] } }
+        ])
+        expect(await why({ ...failed, action: 'nothing' })).toMatchObject([{ id: 'route.test.absent' }])
+        const bare = { ...document, actions: [], routing: [] }
+        const none = await tried({ document: bare, ...failed, action: 'nothing' })
+
+        expect((none.body as { words?: { detail: unknown[] } }).words?.detail).toContainEqual({
+            id: 'route.test.absent_none',
+            params: { kind: 'action', id: 'nothing' }
+        })
+    })
+
     it('says what is wrong with what it was sent', async () => {
-        expect(await tried('not json')).toMatchObject({ http: 422, body: { code: 'validation.failed' } })
+        expect(await tried('not json')).toMatchObject({
+            http: 422,
+            body: { code: 'validation.failed', words: { detail: [{ id: 'validation.failed.route_test' }] } }
+        })
         expect(await tried({ ...ready, event: 'environment.frozen' })).toMatchObject({ http: 422 })
+        // What was asked of and is not there, each reason named for the page that shows them in one line.
+        const absent = await tried({
+            document: await published(),
+            ...ready,
+            releaseType: 'nothing',
+            environment: 'nowhere'
+        })
+        expect(absent.body).toMatchObject({
+            words: {
+                title: [{ id: 'validation.failed.test' }],
+                detail: [
+                    { id: 'route.test.absent', params: { kind: 'releaseType', id: 'nothing' } },
+                    { id: 'route.test.not_of_release', params: { what: 'environment' } }
+                ]
+            }
+        })
         expect(await tried({ document: { schemaVersion: SCHEMA_VERSION }, ...ready })).toMatchObject({
             http: 422,
             body: { code: 'config.invalid', words: { id: 'config.invalid.route_document' } }
         })
         expect(await tried(`{"document": "${'x'.repeat(520 * 1024)}"}`)).toMatchObject({
             http: 413,
-            body: { code: 'request.too_large' }
+            body: { code: 'request.too_large', words: { id: 'request.too_large.route_test' } }
         })
     })
 
@@ -219,7 +259,10 @@ describe('trying the routes of a draft', () => {
         await running
         const second = await tried(asked, { app })
 
-        expect(second).toMatchObject({ http: 429, body: { code: 'rate_limited' } })
+        expect(second).toMatchObject({
+            http: 429,
+            body: { code: 'rate_limited', words: { id: 'rate_limited.route_test_running' } }
+        })
         expect(second.headers.get('retry-after')).toBe('5')
         release()
         expect((await first).http).toBe(200)
@@ -236,7 +279,10 @@ describe('trying the routes of a draft', () => {
 
         const over = await mine()
 
-        expect(over).toMatchObject({ http: 429, body: { code: 'rate_limited' } })
+        expect(over).toMatchObject({
+            http: 429,
+            body: { code: 'rate_limited', words: { id: 'rate_limited.route_tests', params: { max: 30 } } }
+        })
         expect(over.headers.get('retry-after')).toBe('60')
     })
 })

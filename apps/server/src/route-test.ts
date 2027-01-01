@@ -3,7 +3,7 @@
 
 import { type ProjectConfig, parseConfig } from '@grantgate/config-model'
 import { type RouteTrial, TRIED_EVENTS, tryRoutes } from '@grantgate/core'
-import { said } from '@grantgate/words'
+import { said, type Words } from '@grantgate/words'
 import { type Context, Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import type { z } from 'zod'
@@ -16,6 +16,7 @@ import {
     INVALID,
     triedConfig
 } from './config-tools.ts'
+import { filterReason } from './paging.ts'
 import { problem } from './problem.ts'
 import { CONFIG_BODY_LIMIT } from './project-config.ts'
 import { rateLimit } from './rate-limit.ts'
@@ -34,6 +35,7 @@ interface Wrong {
     pointer: string
     code: string
     message: string
+    words: Words
 }
 
 /** The event asked of as the routes are read with it, or what of it the configuration does not have. */
@@ -44,30 +46,57 @@ function picked(
     const statuses: readonly string[] = TRIED_EVENTS[event]
     const onRun = event.startsWith('run.')
     const wrong: Wrong[] = []
-    const no = (pointer: string, code: string, message: string) => wrong.push({ pointer, code, message })
-    const listed = (items: readonly { id: string }[]) =>
-        items.length ? `Name one of: ${items.map(({ id }) => id).join(', ')}.` : 'It has none.'
+    const no = (pointer: string, code: string, why: Pick<Wrong, 'message' | 'words'>) =>
+        wrong.push({ pointer, code, ...why })
+    /** That the configuration has no such thing, and which it has. */
+    const absent = (
+        kind: 'releaseType' | 'environment' | 'action',
+        name: string,
+        id: string,
+        items: readonly { id: string }[]
+    ) => {
+        const ids = items.map((item) => item.id)
+        const listed = ids.length ? `Name one of: ${ids.join(', ')}.` : 'It has none.'
+        const message = `The configuration has no ${name} ${id}. ${listed}`
+
+        return filterReason(message, (detail) =>
+            ids.length
+                ? said('route.test.absent', { params: { kind, id, ids }, detail })
+                : said('route.test.absent_none', { params: { kind, id }, detail })
+        )
+    }
     const known = (items: readonly { id: string }[], id: string) => items.some((item) => item.id === id)
 
     if (status === undefined ? statuses.length > 1 : !statuses.includes(status)) {
-        no('/status', 'invalid', `${event} is read with the status ${statuses.join(' or ')}.`)
+        const message = `${event} is read with the status ${statuses.join(' or ')}.`
+        no(
+            '/status',
+            'invalid',
+            filterReason(message, (detail) =>
+                said('route.test.status', { params: { event, statuses: [...statuses] }, detail })
+            )
+        )
     }
     if (!known(config.releaseTypes, releaseType)) {
-        const message = `The configuration has no release type ${releaseType}. ${listed(config.releaseTypes)}`
-        no('/releaseType', 'unknown', message)
+        no('/releaseType', 'unknown', absent('releaseType', 'release type', releaseType, config.releaseTypes))
     }
     if (!onRun) {
-        const none = (what: string) => `A release event has no ${what}: leave it out.`
+        const none = (what: 'environment' | 'action') =>
+            filterReason(`A release event has no ${what}: leave it out.`, (detail) =>
+                said('route.test.not_of_release', { params: { what }, detail })
+            )
         if (environment != null) no('/environment', 'invalid', none('environment'))
         if (action !== undefined) no('/action', 'invalid', none('action'))
     } else {
         if (environment != null && !known(config.environments, environment)) {
-            const message = `The configuration has no environment ${environment}. ${listed(config.environments)}`
-            no('/environment', 'unknown', message)
+            no(
+                '/environment',
+                'unknown',
+                absent('environment', 'environment', environment, config.environments)
+            )
         }
         if (action !== undefined && !known(config.actions, action)) {
-            const message = `The configuration has no action ${action}. ${listed(config.actions)}`
-            no('/action', 'unknown', message)
+            no('/action', 'unknown', absent('action', 'action', action, config.actions))
         }
     }
     if (wrong.length) return { wrong }
@@ -90,12 +119,9 @@ export function routeTestRoutes(ports: RouteTestOptions): Hono {
     // Conditions run on this process's one thread: a second trial beside one would take as much of it again.
     // The worst of them hold it for 1 to 1.5 s, one at a time, which the rule tester allows too.
     let testing = false
-    const later = (c: Context, detail: string, seconds: number) =>
-        problem(
-            c,
-            { status: 429, code: 'rate_limited', title: 'Too many route tests', detail },
-            { 'retry-after': String(seconds) }
-        )
+    const title = 'Too many route tests'
+    const later = (c: Context, answer: { title: string; detail: string; words: Words }, seconds: number) =>
+        problem(c, { status: 429, code: 'rate_limited', ...answer }, { 'retry-after': String(seconds) })
 
     app.post('/:project/routes/test', describe(api.testRoutes, api.testRoutesBody))
     app.post(
@@ -106,8 +132,11 @@ export function routeTestRoutes(ports: RouteTestOptions): Hono {
                 problem(c, {
                     status: 413,
                     code: 'request.too_large',
-                    title: 'Body too large',
-                    detail: `A route test can be at most ${CONFIG_BODY_LIMIT / 1024} KB.`
+                    ...said('request.too_large.route_test', {
+                        params: { kb: CONFIG_BODY_LIMIT / 1024 },
+                        title: 'Body too large',
+                        detail: `A route test can be at most ${CONFIG_BODY_LIMIT / 1024} KB.`
+                    })
                 })
         }),
         async (c) => {
@@ -119,22 +148,34 @@ export function routeTestRoutes(ports: RouteTestOptions): Hono {
             if (!rate.take(before.userId)) {
                 return later(
                     c,
-                    `You can send up to ${PER_MINUTE} route tests per minute. Wait a minute, then send this one again.`,
+                    said('rate_limited.route_tests', {
+                        params: { max: PER_MINUTE },
+                        title,
+                        detail: `You can send up to ${PER_MINUTE} route tests per minute. Wait a minute, then send this one again.`
+                    }),
                     60
                 )
             }
             const body = await readBody(c, api.testRoutesBody)
-            const invalid = (detail: string, errors: Wrong[]) =>
-                problem(c, {
+            const invalid = (detail: string, parts: Words[], errors: unknown) => {
+                const heading = said('validation.failed.test', { title: 'The test is not valid' })
+
+                return problem(c, {
                     status: 422,
                     code: 'validation.failed',
-                    title: 'The test is not valid',
+                    title: heading.title,
                     detail,
+                    words: { title: [heading.words], detail: parts },
                     errors
                 })
+            }
 
             if (!body.ok) {
-                return invalid('Send `event` and `releaseType`, and what else the event has.', body.issues)
+                const how = said('validation.failed.route_test', {
+                    detail: 'Send `event` and `releaseType`, and what else the event has.'
+                })
+
+                return invalid(how.detail, [how.words], body.issues)
             }
             // Asked again: a slow body leaves time to lose the role.
             const allowed = await configurable()
@@ -163,11 +204,25 @@ export function routeTestRoutes(ports: RouteTestOptions): Hono {
             const asked = picked(config, body.value)
 
             if ('wrong' in asked) {
-                return invalid(asked.wrong.map(({ message }) => message).join(' '), asked.wrong)
+                const { wrong } = asked
+                const detail = wrong.map(({ message }) => message).join(' ')
+
+                return invalid(
+                    detail,
+                    wrong.map(({ words }) => words),
+                    wrong
+                )
             }
 
             if (testing) {
-                return later(c, 'Another route test is running. Send this one again in a few seconds.', 5)
+                return later(
+                    c,
+                    said('rate_limited.route_test_running', {
+                        title,
+                        detail: 'Another route test is running. Send this one again in a few seconds.'
+                    }),
+                    5
+                )
             }
             testing = true
 

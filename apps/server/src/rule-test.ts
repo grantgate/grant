@@ -189,12 +189,9 @@ export function ruleTestRoutes(ports: RuleTestOptions): Hono {
     const rate = rateLimit({ max: PER_MINUTE, windowMs: 60_000, clock })
     // Conditions run on this process's one thread: a second test beside one would take as much of it again.
     let testing = false
-    const later = (c: Context, detail: string, seconds: number) =>
-        problem(
-            c,
-            { status: 429, code: 'rate_limited', title: 'Too many rule tests', detail },
-            { 'retry-after': String(seconds) }
-        )
+    const title = 'Too many rule tests'
+    const later = (c: Context, answer: { title: string; detail: string; words: Words }, seconds: number) =>
+        problem(c, { status: 429, code: 'rate_limited', ...answer }, { 'retry-after': String(seconds) })
 
     async function answer(
         c: Context,
@@ -215,11 +212,16 @@ export function ruleTestRoutes(ports: RuleTestOptions): Hono {
         )
 
         if (unknown.length > 0) {
+            const absent = unknown.map((each) => each.message.slice('No release type '.length))
+
             return problem(c, {
                 status: 422,
                 code: 'validation.failed',
-                title: 'The test is not valid',
-                detail: `The configuration has no release type ${unknown.map((each) => each.message.slice('No release type '.length)).join(', ')}. Name release types by id: ${known.join(', ')}.`,
+                ...said('validation.failed.rule_types', {
+                    params: { absent, known },
+                    title: 'The test is not valid',
+                    detail: `The configuration has no release type ${absent.join(', ')}. Name release types by id: ${known.join(', ')}.`
+                }),
                 errors: unknown
             })
         }
@@ -246,9 +248,17 @@ export function ruleTestRoutes(ports: RuleTestOptions): Hono {
                 clock
             })
             if (!made.ok) {
-                const { code, message, hint } = made.error
+                const { code, message, hint, words } = made.error
                 const detail = hint ? `${message} ${hint}` : message
-                return problem(c, { status: 422, code, title: 'The sample is not a release', detail })
+                const heading = said('release.sample_refused', { title: 'The sample is not a release' })
+
+                return problem(c, {
+                    status: 422,
+                    code,
+                    title: heading.title,
+                    detail,
+                    words: { title: [heading.words], ...words }
+                })
             }
             releases.push(made.release)
             warnings.push(...made.warnings)
@@ -310,8 +320,11 @@ export function ruleTestRoutes(ports: RuleTestOptions): Hono {
                 problem(c, {
                     status: 413,
                     code: 'request.too_large',
-                    title: 'Body too large',
-                    detail: `A rule test can be at most ${CONFIG_BODY_LIMIT / 1024} KB.`
+                    ...said('request.too_large.rule_test', {
+                        params: { kb: CONFIG_BODY_LIMIT / 1024 },
+                        title: 'Body too large',
+                        detail: `A rule test can be at most ${CONFIG_BODY_LIMIT / 1024} KB.`
+                    })
                 })
         }),
         async (c) => {
@@ -322,7 +335,11 @@ export function ruleTestRoutes(ports: RuleTestOptions): Hono {
             if (!rate.take(before.userId)) {
                 return later(
                     c,
-                    `You can send up to ${PER_MINUTE} rule tests per minute. Wait a minute, then send this one again.`,
+                    said('rate_limited.rule_tests', {
+                        params: { max: PER_MINUTE },
+                        title,
+                        detail: `You can send up to ${PER_MINUTE} rule tests per minute. Wait a minute, then send this one again.`
+                    }),
                     60
                 )
             }
@@ -332,8 +349,10 @@ export function ruleTestRoutes(ports: RuleTestOptions): Hono {
                 return problem(c, {
                     status: 422,
                     code: 'validation.failed',
-                    title: 'The test is not valid',
-                    detail: 'Send {} to try the open draft, or {"document": {…}} to try one as it is written.',
+                    ...said('validation.failed.rule_test', {
+                        title: 'The test is not valid',
+                        detail: 'Send {} to try the open draft, or {"document": {…}} to try one as it is written.'
+                    }),
                     errors: body.issues
                 })
             }
@@ -364,7 +383,14 @@ export function ruleTestRoutes(ports: RuleTestOptions): Hono {
             }
 
             if (testing) {
-                return later(c, 'Another rule test is running. Send this one again in a few seconds.', 5)
+                return later(
+                    c,
+                    said('rate_limited.rule_test_running', {
+                        title,
+                        detail: 'Another rule test is running. Send this one again in a few seconds.'
+                    }),
+                    5
+                )
             }
             testing = true
 

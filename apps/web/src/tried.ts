@@ -22,6 +22,8 @@ export interface Tried {
     refusedCode?: string | undefined
     /** The server's own words where the page has none for this code. */
     refusedMessage?: string | undefined
+    /** What names the sentences of `refusedMessage`, as the server sent it. */
+    refusedWords?: unknown
 }
 
 export type Mark = 'recommended' | 'passed' | 'warn' | 'disable' | 'hide' | 'approval'
