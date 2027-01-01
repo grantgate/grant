@@ -1145,6 +1145,77 @@ describe('connections in Thai', () => {
     })
 })
 
+describe('what a connector says of its connections, in Thai', () => {
+    const named = (help: string, id: string) => ({
+        help,
+        helpWords: { id: `connection_help.${id}` }
+    })
+    const connection = GITHUB.connection as NonNullable<ConnectorKindView['connection']>
+    const kind: ConnectorKindView = {
+        ...GITHUB,
+        connection: {
+            ...connection,
+            fields: [
+                {
+                    key: 'clientId',
+                    label: 'Client ID',
+                    type: 'text',
+                    ...named('On the App’s page.', 'github.client_id')
+                },
+                {
+                    key: 'hosts',
+                    label: 'Hosts',
+                    type: 'list',
+                    ...named('Leave empty.', 'github.web_url')
+                }
+            ],
+            secrets: [
+                {
+                    name: 'PRIVATE_KEY',
+                    label: 'Private key',
+                    ...named('The .pem file.', 'github.private_key')
+                }
+            ],
+            otherSecrets: named('A webhook URL.', 'google_chat.other_secrets'),
+            endpoint: named('Not needed to post only.', 'google_chat.endpoint')
+        }
+    }
+
+    it('is said on the form in Thai, under each field', async () => {
+        await chooseLocale('th')
+        manage()
+        server.connectorKinds = [kind]
+        await render('/connections/new')
+
+        const text = container.textContent ?? ''
+
+        expect(text).toContain('อยู่ในหน้าตั้งค่าของ GitHub App ใต้หัวข้อ About')
+        expect(text).toContain('ถ้าใช้ github.com ให้เว้นว่าง')
+        expect(text).toContain('สร้างได้ที่ท้ายหน้าตั้งค่าของ GitHub App')
+        expect(text).toContain('URL ของ incoming webhook')
+
+        for (const english of ['On the App’s page.', 'Leave empty.', 'The .pem file.', 'A webhook URL.']) {
+            expect(text).not.toContain(english)
+        }
+    })
+
+    it('is said on a connection’s page in Thai, under its address and fields', async () => {
+        await chooseLocale('th')
+        manage()
+        server.connectorKinds = [kind]
+        server.connections = [connectionAt({ hookUrl: 'https://grant.example.com/hooks/c-1' })]
+        await render('/connections/c-1')
+
+        const text = container.textContent ?? ''
+
+        expect(text).toContain('Connection ที่โพสต์ผ่าน incoming webhook อย่างเดียวไม่ต้องใช้')
+        expect(text).toContain('อยู่ในหน้าตั้งค่าของ GitHub App ใต้หัวข้อ About')
+        expect(text).toContain('สร้างได้ที่ท้ายหน้าตั้งค่าของ GitHub App')
+        expect(text).toContain('URL ของ incoming webhook')
+        expect(text).not.toContain('Not needed to post only.')
+    })
+})
+
 describe('the help of connections', () => {
     // Once, so that no press waits for the chunk to be made.
     beforeAll(async () => {

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // GitHub connector (.plan/11 §17).
 
-import { type ConnectorModule, SDK_VERSION } from '@grantgate/connector-sdk'
+import { type ConnectorModule, helpSaid, SDK_VERSION, said } from '@grantgate/connector-sdk'
 import { validateWorkflowDispatch, workflowDispatchExecutor } from './executor.ts'
 import { githubInbound } from './inbound.ts'
 import { GRANT_CONTEXT_INPUT, MAX_INPUTS } from './limits.ts'
@@ -29,7 +29,12 @@ export const github: ConnectorModule = {
                 {
                     key: 'clientId',
                     label: 'Client ID',
-                    help: 'On the GitHub App’s settings page, under About. Grant signs in as the App with it.',
+                    ...helpSaid(
+                        said('connection_help.github.client_id', {
+                            message:
+                                'On the GitHub App’s settings page, under About. Grant signs in as the App with it.'
+                        })
+                    ),
                     type: 'text',
                     required: true,
                     example: 'Iv23liAbCdEf123456'
@@ -37,14 +42,23 @@ export const github: ConnectorModule = {
                 {
                     key: 'appId',
                     label: 'App ID',
-                    help: 'On the GitHub App’s settings page, under About.',
+                    ...helpSaid(
+                        said('connection_help.github.app_id', {
+                            message: 'On the GitHub App’s settings page, under About.'
+                        })
+                    ),
                     type: 'number',
                     example: '123456'
                 },
                 {
                     key: 'apiUrl',
                     label: 'API URL',
-                    help: 'Leave empty for github.com. For GitHub Enterprise Server, its API root. Changing it needs the private key again: tokens signed with it are sent here.',
+                    ...helpSaid(
+                        said('connection_help.github.api_url', {
+                            message:
+                                'Leave empty for github.com. For GitHub Enterprise Server, its API root. Changing it needs the private key again: tokens signed with it are sent here.'
+                        })
+                    ),
                     type: 'url',
                     example: 'https://ghe.example.com/api/v3',
                     sendsSecrets: ['PRIVATE_KEY']
@@ -52,7 +66,11 @@ export const github: ConnectorModule = {
                 {
                     key: 'webUrl',
                     label: 'Web URL',
-                    help: 'Leave empty for github.com. For GitHub Enterprise Server, its address.',
+                    ...helpSaid(
+                        said('connection_help.github.web_url', {
+                            message: 'Leave empty for github.com. For GitHub Enterprise Server, its address.'
+                        })
+                    ),
                     type: 'url',
                     example: 'https://ghe.example.com'
                 }
@@ -61,14 +79,24 @@ export const github: ConnectorModule = {
                 {
                     name: 'PRIVATE_KEY',
                     label: 'Private key',
-                    help: 'Generate one at the bottom of the GitHub App’s settings page and paste the whole .pem file.',
+                    ...helpSaid(
+                        said('connection_help.github.private_key', {
+                            message:
+                                'Generate one at the bottom of the GitHub App’s settings page and paste the whole .pem file.'
+                        })
+                    ),
                     required: true,
                     multiline: true
                 },
                 {
                     name: 'WEBHOOK_SECRET',
                     label: 'Webhook secret',
-                    help: 'Not needed yet: Grant receives no webhooks from GitHub. It asks GitHub for a run’s status.'
+                    ...helpSaid(
+                        said('connection_help.github.webhook_secret', {
+                            message:
+                                'Not needed yet: Grant receives no webhooks from GitHub. It asks GitHub for a run’s status.'
+                        })
+                    )
                 }
             ],
             setup: { kind: 'form' }

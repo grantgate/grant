@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // HTTP request connector (.plan/11 §18).
 
-import { type ConnectorModule, SDK_VERSION } from '@grantgate/connector-sdk'
+import { type ConnectorModule, helpSaid, SDK_VERSION, said } from '@grantgate/connector-sdk'
 import { validateHttpRequest } from './config.ts'
 import { httpExecutor } from './executor.ts'
 import { HTTP_REQUEST_SETTINGS } from './settings.ts'
@@ -22,7 +22,12 @@ export const http: ConnectorModule = {
                 {
                     key: 'baseUrl',
                     label: 'Base URL',
-                    help: 'Every action of this connection sends its request here, or to a path it adds. https only, on port 443 or 8443. Changing it needs every secret typed again: they are sent here.',
+                    ...helpSaid(
+                        said('connection_help.http.base_url', {
+                            message:
+                                'Every action of this connection sends its request here, or to a path it adds. https only, on port 443 or 8443. Changing it needs every secret typed again: they are sent here.'
+                        })
+                    ),
                     type: 'url',
                     required: true,
                     example: 'https://deploy.example.com/api',
@@ -30,9 +35,12 @@ export const http: ConnectorModule = {
                 }
             ],
             secrets: [],
-            otherSecrets: {
-                help: 'Secrets your actions use in headers or auth, by name: API_TOKEN is written {{ secrets.API_TOKEN }}.'
-            },
+            otherSecrets: helpSaid(
+                said('connection_help.http.other_secrets', {
+                    message:
+                        'Secrets your actions use in headers or auth, by name: API_TOKEN is written {{ secrets.API_TOKEN }}.'
+                })
+            ),
             setup: { kind: 'form' }
         },
         executors: [

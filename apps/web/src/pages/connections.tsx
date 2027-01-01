@@ -15,7 +15,8 @@ import {
     type ConnectionTest,
     type ConnectionView,
     type ConnectionWrite,
-    type ConnectorKindView
+    type ConnectorKindView,
+    type Explained
 } from '../api.ts'
 import { Dialog } from '../dialog.tsx'
 import { HelpBox, HelpButton } from '../help-button.tsx'
@@ -23,6 +24,7 @@ import type { HelpTopic } from '../help-topics.ts'
 import { currentLocale } from '../i18n.ts'
 import { OrgGate, type PinnedOrganization, useAskAgainWhenRefused } from '../org-gate.tsx'
 import { Finding } from '../said.tsx'
+import { shownWords } from '../server-words.ts'
 import { ErrorNote } from '../ui.tsx'
 import { ConnectionLimits, ConnectionLimitsNow } from './connection-limits.tsx'
 import { useFocusNext } from './order-buttons.tsx'
@@ -60,6 +62,13 @@ const Fault = ({ id, children }: { id?: string; children: ReactNode }) => (
         <span>{children}</span>
     </p>
 )
+
+/** A connector's help as a sentence among the page's own, in its language where the server names it. */
+const told = ({ help, helpWords }: Explained) => shownWords(helpWords, 'message', help).text
+
+/** A connector's help on its own, marked where it is English in a page of another language. */
+const helpFor = ({ help, helpWords }: Explained) =>
+    help && <Finding issue={{ message: help, words: helpWords }} />
 
 /** Every issue of a refused request, as the server sent them. */
 const issuesOf = (error: unknown) =>
@@ -445,7 +454,7 @@ function Creator({ organization }: { organization: PinnedOrganization }) {
                     <SecretField
                         key={secret.name}
                         label={`${secret.label}${secret.required ? '' : t('connections.optional')}`}
-                        help={secret.help}
+                        help={helpFor(secret)}
                         multiline={secret.multiline}
                         value={secrets[secret.name] ?? ''}
                         onValue={(value) => setSecrets((all) => ({ ...all, [secret.name]: value }))}
@@ -454,7 +463,7 @@ function Creator({ organization }: { organization: PinnedOrganization }) {
                 ))}
                 {connection.otherSecrets && (
                     <OtherSecrets
-                        help={connection.otherSecrets.help}
+                        help={told(connection.otherSecrets)}
                         others={others}
                         onOthers={setOthers}
                         problems={rows}
@@ -567,7 +576,7 @@ function Editor({
                             key={view.id}
                             url={view.hookUrl}
                             service={view.kindName}
-                            help={kind?.connection?.endpoint?.help}
+                            help={kind?.connection?.endpoint && told(kind.connection.endpoint)}
                         />
                     )}
                     {view.secrets.length > 0 && (
@@ -911,7 +920,7 @@ function Changes({
                     <div key={secret.name}>
                         <SecretField
                             label={`${secret.label}${held.has(secret.name) ? t('connections.setTypeReplace') : ''}`}
-                            help={secret.help}
+                            help={helpFor(secret)}
                             multiline={'multiline' in secret && secret.multiline}
                             value={secrets[secret.name] ?? ''}
                             disabled={removed.includes(secret.name)}
@@ -943,7 +952,7 @@ function Changes({
                     ))}
                 {connection.otherSecrets && (
                     <OtherSecrets
-                        help={connection.otherSecrets.help}
+                        help={told(connection.otherSecrets)}
                         others={others}
                         onOthers={setOthers}
                         problems={rows}
@@ -1249,7 +1258,7 @@ function Settings({
                     <SelectField
                         key={spec.key}
                         label={label}
-                        help={spec.help}
+                        help={helpFor(spec)}
                         value={value}
                         options={options}
                         onValue={onValue}
@@ -1261,8 +1270,8 @@ function Settings({
                         label={label}
                         help={
                             spec.type === 'list'
-                                ? t('connections.onePerLine', { help: spec.help })
-                                : spec.help
+                                ? t('connections.onePerLine', { help: told(spec) })
+                                : helpFor(spec)
                         }
                         example={spec.example}
                         multiline={spec.type === 'list'}
@@ -1359,7 +1368,7 @@ function Control({
     children
 }: {
     label: string
-    help?: string
+    help?: ReactNode
     problem?: ReactNode
     children: (tied: { id: string; 'aria-invalid'?: true; 'aria-describedby'?: string }) => ReactNode
 }) {
@@ -1396,7 +1405,7 @@ function TextField({
     problem
 }: {
     label: string
-    help?: string
+    help?: ReactNode
     example?: string
     multiline?: boolean
     value: string
@@ -1438,7 +1447,7 @@ function SecretField({
     problem
 }: {
     label: string
-    help?: string
+    help?: ReactNode
     multiline?: boolean
     value: string
     disabled?: boolean
@@ -1498,7 +1507,7 @@ function SelectField({
     problem
 }: {
     label: string
-    help?: string
+    help?: ReactNode
     value: string
     options: Array<[string, string]>
     onValue: (value: string) => void

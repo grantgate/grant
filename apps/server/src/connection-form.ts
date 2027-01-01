@@ -123,13 +123,13 @@ function misfit({ label, type, options = [] }: ConnectionField, value: unknown) 
 }
 
 /** That something is needed, and what the connector says it is: that sentence is the connector's own. */
-function needed(label: string, help: string) {
+function needed({ label, help, helpWords }: { label: string; help: string; helpWords?: Words }) {
     const { message, words } = said('validation.connection.needed', {
         params: { label },
         message: `${label} is needed: ${help}`
     })
 
-    return { message, words: { message: [words, { english: help }] } }
+    return { message, words: { message: [words, helpWords ?? { english: help }] } }
 }
 
 /** JSON with every object's keys in order, so equal settings compare equal whatever their key order. */
@@ -212,7 +212,7 @@ export function checkConfig(
             issues.push({
                 pointer: `/config/${field.key}`,
                 code: 'required',
-                ...needed(field.label, field.help)
+                ...needed(field)
             })
         }
     }
@@ -260,7 +260,7 @@ export function checkSecrets(
             issues.push({
                 pointer: `/secrets/${secret.name}`,
                 code: 'required',
-                ...needed(secret.label, secret.help)
+                ...needed(secret)
             })
         }
     }

@@ -120,6 +120,8 @@ export interface ConnectionField {
     label: string
     /** Where to find the value and what it is for, shown under the field. */
     help: string
+    /** Names the sentence of `help`, where Grant has one for it. */
+    helpWords?: Words
     /** `url` takes https:// only; `list` is several lines of text; `choice` is one of `options`. */
     type: 'text' | 'url' | 'number' | 'list' | 'choice'
     required?: boolean
@@ -135,12 +137,19 @@ export interface ConnectionField {
     sendsSecrets?: readonly string[]
 }
 
+/** A manifest's help with what names it, from `said()`. */
+export const helpSaid = ({ message, words }: { message: string; words: Words }) => ({
+    help: message,
+    helpWords: words
+})
+
 /** One secret a connection keeps, sealed: written once, never shown again (13 §8). */
 export interface ConnectionSecret {
     /** Its name, such as `PRIVATE_KEY`. */
     name: string
     label: string
     help: string
+    helpWords?: Words
     required?: boolean
     /** Several lines, such as a PEM key: the dashboard offers a text area. */
     multiline?: boolean
@@ -154,9 +163,9 @@ export interface ConnectionManifest {
      * Other secrets a connection may keep under names of the organization's choosing, such as a channel's
      * webhook URL: said here, or none are taken.
      */
-    otherSecrets?: { help: string }
+    otherSecrets?: { help: string; helpWords?: Words }
     /** What else to know of the URL the service sends events to, said under it on a connection's page. */
-    endpoint?: { help: string }
+    endpoint?: { help: string; helpWords?: Words }
     /** `form`: the fields and secrets are typed in. A redirect flow (GitHub's App manifest) comes later. */
     setup: { kind: 'form' }
 }
