@@ -5,6 +5,7 @@
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { strings } from '@grantgate/card-model'
 import { ConnectorError, type SafeFetch } from '@grantgate/connector-sdk'
 import {
     CHAT_SYSTEM_SIGNER,
@@ -147,10 +148,11 @@ interface Sent {
     token?: string | null
     body?: unknown
     address?: string
+    signal?: AbortSignal
 }
 
 /** What Chat would send, to the app. */
-async function send({ hook = connectionId, token, body = pressed(), address }: Sent = {}) {
+async function send({ hook = connectionId, token, body = pressed(), address, signal }: Sent = {}) {
     const bearer = token === undefined ? await addonToken() : token
 
     return app.request(`${BASE}/hooks/${hook}`, {
@@ -160,7 +162,8 @@ async function send({ hook = connectionId, token, body = pressed(), address }: S
             ...(bearer !== null && { authorization: `Bearer ${bearer}` }),
             ...(address && { 'x-test-address': address })
         },
-        body: typeof body === 'string' ? body : JSON.stringify(body)
+        body: typeof body === 'string' ? body : JSON.stringify(body),
+        ...(signal && { signal })
     })
 }
 
@@ -617,6 +620,141 @@ describe('the language of the channel a card is in', () => {
         expect((await told(button({ releaseId: ids.next() }))).text).toBe(
             'This button does not match a release here. Use the buttons on a newer card.'
         )
+    })
+})
+
+describe('a press while the store does not answer', () => {
+    const COULD_NOT = 'Grant could not check this just now. Press the button again in a moment.'
+    const th = strings('th').chat.press
+
+    beforeEach(async () => {
+        await publishConfig(fixture(), revisionId, [ship], {
+            project: { slug: 'web', name: 'Web', defaultChannel: 'team' },
+            channels: [
+                {
+                    id: 'team',
+                    kind: 'google_chat',
+                    connection: connectionId,
+                    target: 'spaces/AAAA',
+                    locale: 'th'
+                }
+            ]
+        })
+    })
+    afterEach(() => {
+        vi.useRealTimers()
+        vi.restoreAllMocks()
+    })
+
+    /** A read that ends only when the test says so, and when it was first asked for. */
+    function held<Read extends (...args: never[]) => Promise<unknown>>(read: Read) {
+        let asked = () => {}
+        let end = () => {}
+        const reached = new Promise<void>((resolve) => {
+            asked = resolve
+        })
+        const ended = new Promise<void>((resolve) => {
+            end = resolve
+        })
+        const held = (async (...args: Parameters<Read>) => {
+            asked()
+            await ended
+
+            return read(...args)
+        }) as Read
+
+        return { read: held, reached, end }
+    }
+
+    /** What a press is answered once `ms` have passed since the held read was asked for. */
+    async function toldAfter(ms: number, reached: Promise<void>, parameters?: Record<string, string>) {
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+
+        const sent = send({ body: pressed(parameters) })
+        await reached
+        await vi.advanceTimersByTimeAsync(ms)
+
+        return addonMessage(await sent)
+    }
+
+    it.each([
+        // The language is still read, from the space.
+        ['getReleaseSummary', 5000, th.failed],
+        ['findProject', 5000, th.failed],
+        ['getRevision', 5000, th.failed],
+        // The language cannot be read either: a project that may be shut out gives none.
+        ['getConnection', 6000, COULD_NOT]
+    ] as const)('says that it could not check, where %s never ends', async (name, ms, text) => {
+        const { read, reached } = held(store[name])
+        app = build({ store: { ...store, [name]: read } })
+
+        const message = await toldAfter(ms, reached)
+
+        expect(message.text).toBe(text)
+        expect(linkIn(message)).toBeUndefined()
+        expect(lines).toContainEqual({
+            level: 'error',
+            message: 'could not answer a button press in time',
+            fields: { connectionId }
+        })
+    })
+
+    it.each(['listProjectsByChannel', 'getPublished'] as const)(
+        'answers in English within a second, where %s never ends as the language is read',
+        async (name) => {
+            const { read, reached } = held(store[name])
+            app = build({ store: { ...store, [name]: read } })
+
+            const message = await toldAfter(1000, reached, button({ releaseId: ids.next() }))
+
+            expect(message.text).toBe(
+                'This button does not match a release here. Use the buttons on a newer card.'
+            )
+        }
+    )
+
+    it('leaves out only the sentence about a newer card, where the cards are never read', async () => {
+        const { read, reached } = held(store.listCardMessages)
+        app = build({ store: { ...store, listCardMessages: read } })
+
+        const message = await toldAfter(1000, reached, button({ releaseRevision: '2' }))
+
+        expect(message.text).toBe(th.outdated.release_changed)
+        expect(linkIn(message)?.label).toBe(th.openRelease)
+    })
+
+    it.each([
+        ['getReleaseSummary', 'getConnection'],
+        ['getConnection', undefined]
+    ] as const)('goes no further once it has answered, when %s ends late', async (name, next) => {
+        const { read, reached, end } = held(store[name])
+        const sign = vi.spyOn(tokens, 'sign')
+        const after = vi.fn(store.getConnection)
+        app = build({ store: { ...store, ...(next && { [next]: after }), [name]: read } })
+
+        await toldAfter(6000, reached)
+        vi.useRealTimers()
+        // The read for the channel's language asks for the connection too: only what comes after counts.
+        after.mockClear()
+        end()
+        await new Promise((resolve) => setTimeout(resolve, 0))
+
+        expect(after).not.toHaveBeenCalled()
+        expect(sign).not.toHaveBeenCalled()
+    })
+
+    it('stops with the request, without waiting for its own time', async () => {
+        const request = new AbortController()
+        const getReleaseSummary = () => {
+            request.abort()
+
+            return new Promise<never>(() => {})
+        }
+        app = build({ store: { ...store, getReleaseSummary } })
+
+        const message = await addonMessage(await send({ signal: request.signal }))
+
+        expect(message.text).toBe(COULD_NOT)
     })
 })
 

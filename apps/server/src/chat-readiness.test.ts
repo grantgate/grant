@@ -639,6 +639,52 @@ describe('a space whose channels are Thai', () => {
 
     const COULD_NOT = 'ตอนนี้ Grant ตรวจสอบไม่ได้ ถามอีกครั้งในอีกสักครู่ หรือเปิด Grant'
 
+    it.each([
+        'memberByVerifiedEmail',
+        'memberRole',
+        'listProjects',
+        'listProjectsByChannel',
+        'getConnection',
+        'getPublished',
+        'listReleases',
+        'listConnections'
+    ] as const)('is answered in six seconds at most, where %s never ends', async (name) => {
+        await project('web')
+        member('owner@acme.test', { role: 'owner' })
+
+        let asked = () => {}
+        const reached = new Promise<void>((resolve) => {
+            asked = resolve
+        })
+        const hung = () => {
+            asked()
+
+            return new Promise<never>(() => {})
+        }
+        const answer = readiness(
+            options(
+                name === 'memberRole' ? { auth: { memberRole: hung } } : { store: { ...store, [name]: hung } }
+            )
+        )
+
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+        try {
+            const said = ask(
+                // Only a direct message lists every project.
+                { email: 'owner@acme.test', direct: name === 'listProjects' },
+                answer
+            )
+            await reached
+            await vi.advanceTimersByTimeAsync(6000)
+
+            expect((await said).text).toBe(
+                'Grant could not check this just now. Ask again in a moment, or open Grant.'
+            )
+        } finally {
+            vi.useRealTimers()
+        }
+    })
+
     it('is told in Thai that Grant could not check, whatever kept it from it', async () => {
         await project('web', { locale: 'th' })
         const answering = (patch: Partial<ReadinessOptions['store']>, readinessTimeoutMs?: number) =>
