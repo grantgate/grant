@@ -8,6 +8,7 @@ import { join } from 'node:path'
 import { SCHEMA_VERSION } from '@grantgate/config-model'
 import { uuidv7Generator } from '@grantgate/core'
 import { openSqlite, type Store } from '@grantgate/db'
+import { untold } from '@grantgate/words/testing'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { fakeAuth, heldBack, type Person, seatMember } from './auth.fixtures.ts'
 import { createDescribedApp as createApp } from './openapi.fixtures.ts'
@@ -136,6 +137,15 @@ describe('project roles over HTTP', () => {
     const create = async (who: Who, slug = 'web') =>
         expect((await call(who, 'POST', '', { slug, name: 'Web' })).status).toBe(201)
     const grant = (who: Who, userId: string, body: unknown) => call(who, 'PUT', `/web/access/${userId}`, body)
+    /** The id of what a refusal says, whose parameters tell nothing its English does not. */
+    const named = async (response: Response) => {
+        const said = (await response.clone().json()) as Parameters<typeof untold>[0] & {
+            words?: { id: string }
+        }
+        expect(untold(said)).toEqual([])
+
+        return said.words?.id
+    }
     const writeDraft = (who: Who) => call(who, 'PUT', '/web/config/draft', { document, baseRevisionId: null })
     const exportOf = (who: Who) => call(who, 'POST', '/web/export', {})
     const mine = async (who: Who) => (await call(who, 'GET', '/web/me')).json()
@@ -266,10 +276,15 @@ describe('project roles over HTTP', () => {
         // A sign-in with a provider, and one with a passkey too long ago.
         for (const at of [null, new Date(now.getTime() - 6 * 60_000)]) {
             confirmed(at)
+            expect(await named(await asAdmin())).toBe('auth.step_up_required.admin')
             expect(await codeOf(await asAdmin())).toEqual(needsProof)
         }
         caller.lacks = 'passkey'
+        expect(await named(await asAdmin())).toBe('auth.passkey_required.admin')
         expect(await codeOf(await asAdmin())).toEqual([403, 'auth.passkey_required'])
+        caller.lacks = { unavailable: 'no address is set' }
+        expect(await named(await asAdmin())).toBe('auth.passkey_unavailable.admin')
+        expect(await codeOf(await asAdmin())).toEqual([403, 'auth.passkey_unavailable'])
         caller.lacks = undefined
         expect(await mine(member)).toMatchObject({ roles: [] })
         expect(events).toEqual([])
@@ -339,6 +354,7 @@ describe('project roles over HTTP', () => {
 
         const late = await grant(owner, member.id, { roles: ['project_admin', 'builder'] })
 
+        expect(await named(late)).toBe('access.changed.meanwhile')
         expect([late.status, ((await late.json()) as { code: string }).code]).toEqual([409, 'access.changed'])
         expect(await mine(member)).toMatchObject({ roles: [] })
     })
@@ -356,6 +372,7 @@ describe('project roles over HTTP', () => {
         const late = await add(['viewer'])
 
         expect(late.status).toBe(409)
+        expect(await named(late)).toBe('access.changed.only_new')
         expect(await late.json()).toMatchObject({
             code: 'access.changed',
             detail: `User ${member.id} holds roles in project web already, so nothing was written. Look at them, then send the request without onlyNew to replace them.`
@@ -505,6 +522,7 @@ describe('project roles over HTTP', () => {
             const refused = await grant(admin, member.id, body)
 
             expect(refused.status, JSON.stringify(body)).toBe(422)
+            expect(await named(refused)).toBe('validation.failed.access_roles')
             expect(await refused.json()).toMatchObject({
                 code: 'validation.failed',
                 errors: expect.arrayContaining([expect.objectContaining({ pointer })])
@@ -518,11 +536,14 @@ describe('project roles over HTTP', () => {
             })
 
             expect(refused.status).toBe(422)
+            expect(await named(refused)).toBe('validation.failed.access_end')
             expect(await refused.json()).toMatchObject({
                 title: 'Invalid end',
-                errors: [{ pointer: '/expiresAt' }]
+                errors: [{ pointer: '/expiresAt', words: { id: 'validation.access_end_range' } }]
             })
         }
+        const huge = await grant(admin, member.id, { roles: ['viewer'], note: 'a'.repeat(5_000) })
+        expect(await named(huge)).toBe('request.too_large.access')
 
         expect(
             (
@@ -537,6 +558,7 @@ describe('project roles over HTTP', () => {
             const refused = await grant(admin, userId, { roles: ['viewer'] })
 
             expect(refused.status).toBe(422)
+            expect(await named(refused)).toBe('access.not_a_member.grant')
             expect(await refused.json()).toMatchObject({
                 code: 'access.not_a_member',
                 hint: 'Invite them to the organization first.'
@@ -566,6 +588,7 @@ describe('project roles over HTTP', () => {
             const refused = await call(builder, method, path, body)
 
             expect(refused.status, `${method} ${path}`).toBe(403)
+            expect(await named(refused)).toBe('auth.forbidden.access')
             expect(await refused.json()).toMatchObject({ permission: 'project.access.manage' })
         }
 
@@ -577,6 +600,7 @@ describe('project roles over HTTP', () => {
         expect((await call(stranger, 'GET', '/web/access')).status).toBe(404)
         expect((await call(stranger, 'GET', '/web/me')).status).toBe(404)
         expect((await call(person('member'), 'GET', '/nope/me')).status).toBe(404)
+        expect(await named(await call(person('member'), 'GET', '/nope/me'))).toBe('not_found.config_project')
     })
 
     it('takes every role back at once, and says so when there was none to take', async () => {
@@ -603,6 +627,7 @@ describe('project roles over HTTP', () => {
 
         const again = await call(admin, 'DELETE', `/web/access/${member.id}`)
         expect(again.status).toBe(404)
+        expect(await named(again)).toBe('not_found.roles')
         expect(await again.json()).toMatchObject({ title: 'No roles to take back' })
         expect(events).toHaveLength(2)
     })
@@ -707,6 +732,7 @@ describe('project roles over HTTP', () => {
         expect(String(said.hint)).toContain('owner or admin')
         expect(String(said.hint)).toContain('invite')
         expect(said).toEqual(await unknown.json())
+        expect(said.words).toEqual({ id: 'access.not_a_member.lookup' })
         expect(JSON.stringify(said)).not.toContain(otherEmail)
         for (const query of [
             `?email=${encodeURIComponent(`x-${email}`)}`,
@@ -720,20 +746,34 @@ describe('project roles over HTTP', () => {
         expect(events).toEqual([])
 
         byEmailCalls.length = 0
-        for (const [query, says] of [
-            ['', 'required'],
-            ['?email=', 'Not an email address'],
-            [`?email=${encodeURIComponent('not-an-email')}`, 'Not an email address'],
-            [`?email=${'a'.repeat(321)}@acme.test`, 'at most 320 characters'],
-            [`?email=${encodeURIComponent(email)}&email=${encodeURIComponent(email)}`, 'more than once'],
-            [`?email=${encodeURIComponent('a\u0000@acme.test')}`, 'Not an email address']
+        for (const [query, says, id] of [
+            ['', 'required', 'missing'],
+            ['?email=', 'Not an email address', 'invalid'],
+            [`?email=${encodeURIComponent('not-an-email')}`, 'Not an email address', 'invalid'],
+            [`?email=${'a'.repeat(321)}@acme.test`, 'at most 320 characters', 'long'],
+            [
+                `?email=${encodeURIComponent(email)}&email=${encodeURIComponent(email)}`,
+                'more than once',
+                'repeated'
+            ],
+            [`?email=${encodeURIComponent('a\u0000@acme.test')}`, 'Not an email address', 'invalid']
         ] as const) {
             const refused = await find(lead, query)
             expect(refused.status, query).toBe(422)
-            expect(await refused.json()).toMatchObject({
+            expect(await named(refused)).toBe('validation.failed.email')
+            const body = (await refused.json()) as { errors: Parameters<typeof untold>[0][] }
+            expect(body).toMatchObject({
                 code: 'validation.failed',
-                errors: [{ pointer: '/email', code: 'invalid', message: expect.stringContaining(says) }]
+                errors: [
+                    {
+                        pointer: '/email',
+                        code: 'invalid',
+                        message: expect.stringContaining(says),
+                        words: { id: `validation.email_${id}` }
+                    }
+                ]
             })
+            expect(body.errors.flatMap(untold)).toEqual([])
         }
         // Nothing that was refused was read from the store.
         expect(byEmailCalls).toEqual([])

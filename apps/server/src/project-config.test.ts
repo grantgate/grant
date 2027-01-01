@@ -1210,6 +1210,9 @@ describe('projects and their configuration over HTTP', () => {
             for (const [response, status, code] of cases) {
                 expect([response.status, await codeOf(response)]).toEqual([status, code])
             }
+            expect(await (await snippet(owner)).json()).toMatchObject({
+                words: { id: 'config.no_draft.tried', params: { project: 'web' } }
+            })
             const missing = await snippet(owner, 'nothing', '?config=published')
             expect(await missing.json()).toMatchObject({
                 detail: 'The published configuration of project web has no action nothing.'
@@ -1222,6 +1225,9 @@ describe('projects and their configuration over HTTP', () => {
 
             const forbidden = await snippet(person('member'))
             expect([forbidden.status, await codeOf(forbidden)]).toEqual([403, 'auth.forbidden'])
+            expect(await (await snippet(person('member'))).json()).toMatchObject({
+                words: { id: 'auth.forbidden.configure_snippets', params: { project: 'web' } }
+            })
             const stranger = person('owner')
             const other = ids.next()
             people.set(stranger.id, { id: stranger.id, active: other, roles: { [other]: 'owner' } })
@@ -1585,6 +1591,9 @@ describe('projects and their configuration over HTTP', () => {
             const owner = person('owner')
             await create(owner)
             const unpublished = await test(owner, { tags: ['v1'], config: 'published' })
+            expect(await unpublished.clone().json()).toMatchObject({
+                words: { id: 'project.not_published.tried', params: { project: 'web' } }
+            })
             expect([unpublished.status, await codeOf(unpublished)]).toEqual([404, 'project.not_published'])
 
             await write(owner, { schemaVersion: SCHEMA_VERSION, project: { slug: 'web', name: 'Web' } })

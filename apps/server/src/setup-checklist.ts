@@ -435,7 +435,7 @@ export function setupChecklistRoutes(ports: SetupChecklistOptions): Hono {
     app.get('/:project/setup-checklist', describe(api.setupChecklist))
     app.get('/:project/setup-checklist', async (c) => {
         c.header('cache-control', 'no-store')
-        const allowed = await configurableProject(c, ports, 'see what its setup still needs')
+        const allowed = await configurableProject(c, ports, 'see what its setup still needs', 'setup')
         if (!allowed.ok) return allowed.response
         if (!rate.take(allowed.userId)) {
             const detail = `The checklist is read at most ${CHECKLIST_PER_MINUTE} times a minute for one person. Wait a minute, then load it again.`
