@@ -185,7 +185,7 @@ function judgeRules(
 export function ruleTestRoutes(ports: RuleTestOptions): Hono {
     const app = new Hono()
     const { store, clock } = ports
-    const configurable = (c: Context) => configurableProject(c, ports, 'test its rules')
+    const configurable = (c: Context) => configurableProject(c, ports, 'test its rules', 'rules')
     const rate = rateLimit({ max: PER_MINUTE, windowMs: 60_000, clock })
     // Conditions run on this process's one thread: a second test beside one would take as much of it again.
     let testing = false

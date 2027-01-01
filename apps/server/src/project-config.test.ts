@@ -1313,6 +1313,17 @@ describe('projects and their configuration over HTTP', () => {
             return document
         }
 
+        it('names why who may not configure the project cannot test its tags', async () => {
+            await drafted(person('owner'), type('release', 'v*'))
+
+            const refused = await test(person('member'), { tags: ['v1'] })
+
+            expect(refused.status).toBe(403)
+            expect(await refused.json()).toMatchObject({
+                words: { id: 'auth.forbidden.configure_tags', params: { project: 'web' } }
+            })
+        })
+
         it('takes 30 tests a minute from a person, and says when to send more', async () => {
             const owner = person('owner')
             await drafted(owner, type('web', 'v*'))

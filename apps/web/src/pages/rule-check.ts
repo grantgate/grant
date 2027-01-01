@@ -111,8 +111,8 @@ type Quoted = Pick<ConfigIssue, 'message' | 'words'>
 /** Why a request gave no answer, as data the page writes in its own words. */
 export type Unsaid =
     | { kind: 'paused' }
-    | { kind: 'rulesFailed'; detail?: string | undefined; terms?: ErrorTerms }
-    | { kind: 'checkFailed'; detail?: string | undefined; terms?: ErrorTerms }
+    | { kind: 'rulesFailed'; detail?: string | undefined; words?: unknown; terms?: ErrorTerms }
+    | { kind: 'checkFailed'; detail?: string | undefined; words?: unknown; terms?: ErrorTerms }
     | { kind: 'configUnreadable' | 'configOther'; found?: Quoted | undefined; detail?: string | undefined }
 
 export interface RequestRecord {
@@ -252,7 +252,14 @@ const whyNot = (error: unknown, all = false): Unsaid => {
         const kind = all ? 'rulesFailed' : 'checkFailed'
         if (error instanceof ApiError && error.terms) return { kind, terms: error.terms }
 
-        return { kind, detail: error instanceof Error ? error.message : '' }
+        // The server's sentence is kept with what names it, and worded where it is drawn.
+        const words = error instanceof ApiError ? error.body.words : undefined
+
+        return {
+            kind,
+            detail: error instanceof Error ? error.message : '',
+            ...(words !== undefined && { words })
+        }
     }
     const errors = member(error.body, 'errors')
     const found = Array.isArray(errors)

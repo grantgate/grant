@@ -326,7 +326,12 @@ interface RepoList {
     item: (entry: Entry) => LookupItem | undefined
 }
 
-const REPO_LISTS: Record<string, RepoList> = {
+/** The lists of a repository, each of which the refusals name by a word of their own. */
+type ListName = 'workflows' | 'branches' | 'tags'
+
+const isListName = (name: string): name is ListName => Object.hasOwn(REPO_LISTS, name)
+
+const REPO_LISTS: Record<ListName, RepoList> = {
     workflows: {
         permissions: { actions: 'read' },
         needs: 'Actions: Read-only',
@@ -375,25 +380,23 @@ async function repositoryToken(
 async function repositoryList(
     ctx: ConnectorContext,
     client: GitHubClient,
-    resource: string,
-    list: RepoList,
+    resource: ListName,
     repo: string,
     room: Room
 ): Promise<LookupResult> {
+    const list = REPO_LISTS[resource]
     const operation: Operation = {
         text: `Listing a repository’s ${resource}`,
         of: 'list',
         name: resource
     }
     const { needs } = list
-    // Each list of REPO_LISTS is one the sentences name.
-    const named = resource as 'workflows' | 'branches' | 'tags'
     const token = await repositoryToken(
         client,
         repo,
         list.permissions,
         said('github.may_not_list', {
-            params: { resource: named, repo, needs },
+            params: { resource, repo, needs },
             message: `The GitHub App may not list the ${resource} of ${repo}.`,
             hint: approve(needs)
         })
@@ -412,7 +415,7 @@ async function repositoryList(
             return githubError(response, operation, {
                 now,
                 ...said('github.list_refused', {
-                    params: { resource: named, repo },
+                    params: { resource, repo },
                     message: `GitHub refused to list the ${resource} of ${repo}.`,
                     hint: BARRED.hint
                 })
@@ -423,7 +426,7 @@ async function repositoryList(
             return githubError(response, operation, {
                 now,
                 ...said('github.list_not_found', {
-                    params: { resource: named, repo },
+                    params: { resource, repo },
                     message: `GitHub found no ${resource} to list in ${repo}.`,
                     hint: 'Check that the repository is still in the App installation.'
                 })
@@ -684,7 +687,7 @@ export async function githubLookup(
 
     if (resource === 'repos') return repositories(ctx, client, room)
 
-    const list = Object.hasOwn(REPO_LISTS, resource) ? REPO_LISTS[resource] : undefined
+    const list = isListName(resource) ? resource : undefined
 
     if (!list && resource !== 'workflow_inputs')
         throw refused(said('github.no_list', { message: 'GitHub connections offer no such list.' }))
@@ -697,7 +700,7 @@ export async function githubLookup(
             said('executor.github.invalid_repo', { message: 'Choose the repository as owner/name.' })
         )
     }
-    if (list) return repositoryList(ctx, client, resource, list, repo, room)
+    if (list) return repositoryList(ctx, client, list, repo, room)
 
     if (workflow.includes('{{')) {
         throw refused(

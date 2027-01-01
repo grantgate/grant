@@ -178,7 +178,7 @@ async function resultOf(
 export function tagTestRoutes(ports: ConfigToolPorts): Hono {
     const app = new Hono()
     const { store, clock } = ports
-    const configurable = (c: Context) => configurableProject(c, ports, 'test its configuration')
+    const configurable = (c: Context) => configurableProject(c, ports, 'test its configuration', 'tags')
     const rate = rateLimit({ max: PER_MINUTE, windowMs: 60_000, clock })
     // Patterns run on this process's one thread: a second test beside one would take as much of it again.
     let testing = false
