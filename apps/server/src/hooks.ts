@@ -31,6 +31,7 @@ import {
 import { MODULES } from './connectors.ts'
 import { errorFields } from './error-text.ts'
 import { BodyNotReceived, BodyTooLarge, boundedBody } from './hook-body.ts'
+import { hookConnections } from './hook-connections.ts'
 import { confidential } from './link-routes.ts'
 import type { LinkTokens } from './link-token.ts'
 import { cursorUuid } from './paging.ts'
@@ -39,7 +40,10 @@ import { type Problem, problem } from './problem.ts'
 import { clientKey, rateLimit } from './rate-limit.ts'
 import { within } from './within.ts'
 
-/** Checking and answering one request, Google's signing keys included. Chat itself waits 30 s for an answer. */
+/**
+ * Checking and answering one request, Google's signing keys included. The read of its connection comes before
+ * it, with 3 s of its own: about 13 s in all, inside the 30 s Chat waits for an answer.
+ */
 const HOOK_TIMEOUT_MS = 10_000
 /**
  * How long the reads for a press may take before it is answered that they could not be made. With the wait
@@ -96,6 +100,12 @@ const unverified: Problem = {
     code: 'hook.unverified',
     title: 'Request not verified',
     detail: 'The request did not pass the check for this connection. Grant’s log says which setting does not match.'
+}
+const unavailable: Problem = {
+    status: 503,
+    code: 'hook.unavailable',
+    title: 'Cannot check the request just now',
+    detail: 'Send it again shortly.'
 }
 const tooMany: Problem = {
     status: 429,
@@ -208,9 +218,9 @@ async function answerPress(
     // told nothing of its release through it, whatever else is true of the press.
     const disconnected = !limits || connectionRefusal(limits, project.id, 'not_judged') !== undefined
     // The channel of the pressed card is the project's own, while it may post there; else the space's.
-    const locale =
-        (disconnected ? undefined : localeOf(pressed.channels, connection.id, context.channel)) ??
-        (await spaces.of(connection, context.channel, signal))
+    const own = disconnected ? undefined : localeOf(pressed.channels, connection.id, context.channel)
+    if (own) spaces.seen(connection, context.channel, own)
+    const locale = own ?? (await spaces.of(connection, context.channel, signal))
 
     if (late()) return undefined
 
@@ -259,6 +269,7 @@ export function hookRoutes(options: HookOptions & { clientIp: ClientIp }): Hono 
     const connectionLines = rateLimit({ max: CONNECTOR_LINES_PER_MINUTE, windowMs: 60_000, clock })
     const spaces = spaceLocales(store, clock, options.localeTimeoutMs)
     const answerMessage = readiness(options, spaces)
+    const readConnection = hookConnections(store)
     const app = new Hono()
 
     /**
@@ -280,12 +291,39 @@ export function hookRoutes(options: HookOptions & { clientIp: ClientIp }): Hono 
         return problem(c, answer)
     }
 
+    /** Anyone can cause one of these lines, so a minute takes only so many of each `key`. */
+    function outage(key: string, fields: object, message: string) {
+        if (!outages.take(key)) return
+
+        log.warn(fields, message)
+
+        if (outages.spent(key)) log.warn(fields, 'further failures to check are not logged for a minute')
+    }
+
     app.use('*', confidential)
     app.post('/:connectionId', async (c) => {
         const id = cursorUuid(c.req.param('connectionId'))
         // Without ':' the limiter takes the whole as one client, the /64 of an IPv6 address already applied.
         const address = clientKey(clientIp(c) ?? 'unknown').replaceAll(':', '.')
-        const connection = id ? await store.getInboundConnection(id) : undefined
+        const { connection, unread } = id
+            ? await readConnection(id, c.req.raw.signal)
+            : { connection: undefined }
+
+        if (unread) {
+            // A sender that hung up did not wait for the read, which says nothing of the store: no line, and
+            // nothing more is done for it.
+            if (c.req.raw.signal.aborted) return problem(c, unavailable, { 'retry-after': '5' })
+
+            // One key for all: before a request is checked, its id is only what someone sent.
+            outage(
+                'unread',
+                { connectionId: id, ...unread, kept: connection !== undefined },
+                'could not read the connection of a hook'
+            )
+
+            if (!connection) return problem(c, unavailable, { 'retry-after': '5' })
+        }
+
         const module = connection && modules.get(connection.kind)
         const chat = module && takesHooks(module.manifest)
 
@@ -333,24 +371,9 @@ export function hookRoutes(options: HookOptions & { clientIp: ClientIp }): Hono 
                 if (verified.reason !== 'unavailable') return refuse(c, key, unverified, fields)
 
                 // Anyone can cause one of these while Google cannot be reached.
-                if (outages.take(connection.id)) {
-                    log.warn(fields, 'could not check a request to a hook')
+                outage(connection.id, fields, 'could not check a request to a hook')
 
-                    if (outages.spent(connection.id)) {
-                        log.warn(fields, 'further failures to check are not logged for a minute')
-                    }
-                }
-
-                return problem(
-                    c,
-                    {
-                        status: 503,
-                        code: 'hook.unavailable',
-                        title: 'Cannot check the request just now',
-                        detail: 'Send it again shortly.'
-                    },
-                    { 'retry-after': '5' }
-                )
+                return problem(c, unavailable, { 'retry-after': '5' })
             }
 
             events = await inbound.parse(request, verified)
@@ -393,12 +416,18 @@ export function hookRoutes(options: HookOptions & { clientIp: ClientIp }): Hono 
         // Chat sends one event a request.
         const [event] = events
 
+        // A connection that was only kept is not read from for an answer: it says that nothing was checked,
+        // so no link is ever signed for one.
         if (event?.type === 'interaction.message') {
-            return answer(c, notifier, await answerMessage(connection, event, signal), event.context)
+            const told = await answerMessage(connection, event, signal, unread !== undefined)
+
+            return answer(c, notifier, told, event.context)
         }
         if (event?.type !== 'interaction.button') return c.json({})
 
-        const replied = await reply(connection, event.button, event.context, signal)
+        const replied = unread
+            ? await pressFailed(connection, event.context, signal)
+            : await reply(connection, event.button, event.context, signal)
 
         return answer(c, notifier, replied, event.context)
     })
@@ -423,7 +452,15 @@ export function hookRoutes(options: HookOptions & { clientIp: ClientIp }): Hono 
             )
         }
 
-        // Chat shows its own vague message for a failure: the person is told what to do instead.
+        return pressFailed(connection, context, signal)
+    }
+
+    /** Chat shows its own vague message for a failure: the person is told what to do instead. */
+    async function pressFailed(
+        connection: InboundConnection,
+        context: InteractionContext,
+        signal: AbortSignal
+    ): Promise<InteractionReply> {
         const locale = await spaces.of(connection, context.channel, signal)
 
         return only(locale, strings(locale).chat.press.failed)

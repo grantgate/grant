@@ -50,12 +50,16 @@ export function localeOf(
 
 /**
  * The languages of the spaces, as one process has read them. A space's is that of the channels that post to it
- * in the published configurations of the projects that may use the connection; English where there is none,
- * where they disagree, or where it cannot be read in time. Nothing here throws.
+ * in the published configurations of the projects that may use the connection; English where there is none or
+ * they disagree. Where it cannot be read in time, it is the one last seen of the space, however long ago, and
+ * English where none was. Nothing here throws.
  */
 export function spaceLocales(store: ChannelReads, clock: Clock, waitMs = WAIT_MS) {
-    /** What was read; `order` is that of the reads by when they began. */
-    const read = new Map<string, { locale: Locale; until: number; order: number }>()
+    /**
+     * `locale` answers until `until`, and `last` where the space cannot be read. `order` is that of the reads
+     * by when they began.
+     */
+    const read = new Map<string, { locale: Locale; until: number; order: number; last: Locale }>()
     /** The reads still waited for, shared by all who ask meanwhile. */
     const looking = new Map<string, Promise<Locale>>()
     let reads = 0
@@ -93,14 +97,16 @@ export function spaceLocales(store: ChannelReads, clock: Clock, waitMs = WAIT_MS
         const key = keyOf(connection, space)
 
         // A slow read that ends after a later one has seen less than it.
-        if ((read.get(key)?.order ?? 0) > order) return locale
-
-        // Anew at the end, so that the one dropped when there are too many is the one read longest ago.
-        read.delete(key)
-        if (read.size >= KEPT_SPACES) read.delete(read.keys().next().value as string)
-        read.set(key, { locale, until, order })
+        if ((read.get(key)?.order ?? 0) <= order) keep(key, { locale, until, order, last: locale })
 
         return locale
+    }
+
+    function keep(key: string, entry: NonNullable<ReturnType<typeof read.get>>) {
+        // Anew at the end, so that the one dropped when there are too many is the one seen longest ago.
+        read.delete(key)
+        if (read.size >= KEPT_SPACES) read.delete(read.keys().next().value as string)
+        read.set(key, entry)
     }
 
     /** Takes a read out of those waited for, unless another has taken its place. */
@@ -119,6 +125,18 @@ export function spaceLocales(store: ChannelReads, clock: Clock, waitMs = WAIT_MS
     }
 
     return {
+        /**
+         * The language a pressed card's own channel has, which is read without a look at the space: kept for
+         * when the space cannot be read, and never in place of a read of it.
+         */
+        seen(connection: Connection, space: string | undefined, locale: Locale) {
+            if (space === undefined) return
+
+            const key = keyOf(connection, space)
+            const known = read.get(key) ?? { locale, until: 0, order: 0 }
+
+            keep(key, { ...known, last: locale })
+        },
         /** What was read a short while ago, else English: nothing is read for it. */
         kept(connection: Connection, space: string | undefined): Locale {
             return (space !== undefined && held(connection, space)) || 'en'
@@ -139,12 +157,12 @@ export function spaceLocales(store: ChannelReads, clock: Clock, waitMs = WAIT_MS
 
                 if (locale) return locale
             } catch {
-                return 'en'
+                // Told as a read that gave no answer in time.
             }
 
             // Given up on, and it may never end: who asks next reads anew.
             forget(key, reading)
-            return 'en'
+            return read.get(key)?.last ?? 'en'
         }
     }
 }

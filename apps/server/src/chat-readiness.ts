@@ -239,7 +239,9 @@ export function readiness(
     return async (
         connection: InboundConnection,
         event: Message,
-        signal: AbortSignal
+        signal: AbortSignal,
+        /** Set where the connection could not be read: nothing else is then read but the language. */
+        unread = false
     ): Promise<InteractionReply> => {
         const { actor, channel } = event.context
         const ms = options.readinessTimeoutMs ?? TIMEOUT_MS
@@ -271,6 +273,8 @@ export function readiness(
 
         // Read first, so that whatever is said after it, a failure too, is said in it.
         locale = await spaces.of(connection, space, signal)
+
+        if (unread) return say(t().couldNotCheck)
 
         // The proof could not be looked at: asking again may do, where signing in would not be the answer.
         if (actor.identityUnavailable) return say(t().couldNotCheck)

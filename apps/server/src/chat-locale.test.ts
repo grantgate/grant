@@ -175,6 +175,48 @@ describe('the language of a space', () => {
         expect(spaces.kept(CONNECTION, 'spaces/BBBB')).toBe('en')
     })
 
+    it('is the one last read where it cannot be read, and English where none ever was', async () => {
+        const clock = createTestClock(NOW)
+        const { store, reads } = stored({ web: posting('th') })
+        const spaces = spaceLocales(reads, clock)
+        const fails = async () => Promise.reject(new Error('The database is away.'))
+        await spaces.of(CONNECTION, SPACE, signal())
+        clock.advance(3_600_000)
+        store.listProjectsByChannel.mockImplementation(fails)
+
+        expect(await spaces.of(CONNECTION, SPACE, signal())).toBe('th')
+        // Nothing is read past the limit, and only a read a short while ago answers there.
+        expect(spaces.kept(CONNECTION, SPACE)).toBe('en')
+        expect(await spaces.of(CONNECTION, 'spaces/BBBB', signal())).toBe('en')
+        expect(await spaces.of({ ...CONNECTION, id: 'another' }, SPACE, signal())).toBe('en')
+
+        // Changed to English while the store answers: that is what is known from then on.
+        store.listProjectsByChannel.mockImplementation(async () => [{ id: 'web' }])
+        store.getPublished.mockImplementation(async () => posting('en'))
+        expect(await spaces.of(CONNECTION, SPACE, signal())).toBe('en')
+        clock.advance(60_000)
+        store.listProjectsByChannel.mockImplementation(fails)
+        expect(await spaces.of(CONNECTION, SPACE, signal())).toBe('en')
+    })
+
+    it('is the one a pressed card had only until the space itself is read', async () => {
+        const clock = createTestClock(NOW)
+        const { store, reads } = stored({ web: posting('en') })
+        const spaces = spaceLocales(reads, clock)
+        spaces.seen(CONNECTION, SPACE, 'th')
+        store.listProjectsByChannel.mockImplementationOnce(async () =>
+            Promise.reject(new Error('The database is away.'))
+        )
+
+        expect(spaces.kept(CONNECTION, SPACE)).toBe('en')
+        expect(await spaces.of(CONNECTION, SPACE, signal())).toBe('th')
+        expect(await spaces.of(CONNECTION, SPACE, signal())).toBe('en')
+
+        // A card seen since does not answer in place of what was read a short while ago.
+        spaces.seen(CONNECTION, SPACE, 'th')
+        expect(await spaces.of(CONNECTION, SPACE, signal())).toBe('en')
+    })
+
     it('is not waited for once the request’s time is up', async () => {
         const { store, reads } = stored({ web: posting('th') })
         const spaces = spaceLocales(reads, createTestClock(NOW))
