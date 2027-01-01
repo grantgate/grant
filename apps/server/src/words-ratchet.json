@@ -4,7 +4,7 @@
     "apps/server/src/audit-routes.ts": 2,
     "apps/server/src/config-tools.ts": 1,
     "apps/server/src/config.ts": 1,
-    "apps/server/src/connection-lookups.ts": 26,
+    "apps/server/src/connection-lookups.ts": 6,
     "apps/server/src/connector-runtime.ts": 2,
     "apps/server/src/dry-run.ts": 6,
     "apps/server/src/hooks.ts": 13,

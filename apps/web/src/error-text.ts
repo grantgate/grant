@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // The dashboard's own error words and hints, said in the language shown now.
 
-import type { Words } from '@grantgate/words'
+import { type Joined, says, type Words } from '@grantgate/words'
 import type { TOptions } from 'i18next'
 import { ApiError } from './api.ts'
 import type { ErrorTerms } from './error-words.ts'
@@ -28,8 +28,17 @@ function refused(error: unknown, field: 'detail' | 'hint', english: string | und
     // The dashboard writes some errors of this class itself: with words of its own, or without a status.
     if (!(error instanceof ApiError) || error.terms || error.status < 400 || !english) return undefined
 
-    return shownWords(error.body.words as Words | undefined, field, english)
+    const words = error.body.words as Words | Joined | undefined
+    // A connector names its sentence as a message, which a refusal carries as its detail.
+    const named: 'message' | typeof field =
+        field === 'detail' && words && isMessage(words) ? 'message' : field
+
+    return { ...shownWords(words, named, english), field: named }
 }
+
+/** Whether what is named is a message and no detail. */
+const isMessage = (words: Words | Joined) =>
+    'id' in words ? says(words, 'message') && !says(words, 'detail') : words.message !== undefined
 
 /** What an error says: our own words where it carries them, else the message it has. */
 export function errorWord(error: unknown): string | undefined {
@@ -46,11 +55,16 @@ export function errorLang(error: unknown): 'en' | undefined {
 }
 
 /** The refusal to draw in parts, where somebody else's English stands inside this language's sentence. */
-export function errorQuoting(error: unknown): { words: unknown; english: string } | undefined {
+export function errorQuoting(
+    error: unknown
+): { words: unknown; field: 'message' | 'detail'; english: string } | undefined {
     const { message } = (error ?? {}) as { message?: string }
-    if (!refused(error, 'detail', message)?.parts) return undefined
+    const said = refused(error, 'detail', message)
+    if (!said?.parts) return undefined
 
-    return { words: (error as ApiError).body.words, english: message as string }
+    const field = said.field === 'message' ? 'message' : 'detail'
+
+    return { words: (error as ApiError).body.words, field, english: message as string }
 }
 
 /** What an error says to do, where it says: our own words first, else the hint it has. */

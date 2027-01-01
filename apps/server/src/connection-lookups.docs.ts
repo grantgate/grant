@@ -2,6 +2,7 @@
 
 import { z } from 'zod'
 import type { RouteDoc } from './api-docs.ts'
+import { words } from './words.docs.ts'
 
 const input = z
     .strictObject({
@@ -42,7 +43,8 @@ export const lookupList = z.strictObject({
         .optional()
         .describe(
             'Why what the list is of cannot be used, and what to do, such as a workflow without `workflow_dispatch`. `items` is then empty.'
-        )
+        ),
+    unusableWords: words.optional()
 })
 
 export type LookupList = z.infer<typeof lookupList>

@@ -64,7 +64,19 @@ const workSteps = [
     'timed_out'
 ] as const
 
-const githubOperations = ['installation', 'token', 'start', 'branch', 'run', 'cancel', 'search'] as const
+const githubOperations = [
+    'installation',
+    'token',
+    'start',
+    'branch',
+    'run',
+    'cancel',
+    'search',
+    'installations',
+    'repositories',
+    'list',
+    'workflow'
+] as const
 
 /** The types a field of a document may have to be. */
 export const documentTypes = [
@@ -1501,5 +1513,50 @@ export const SAYINGS = {
     'validation.connection.needed': { fields: message, params: { label: 'string' } },
     'validation.connection.unknown_secret': { fields: message, params: { kind: 'string', names: 'list' } },
     'validation.connection.no_secrets': { fields: message, params: { kind: 'string' } },
-    'validation.connection.retype': { fields: message, params: { label: 'string', field: 'string' } }
+    'validation.connection.retype': { fields: message, params: { label: 'string', field: 'string' } },
+    // What a connection offers to choose from, and why a list could not be read
+    'auth.forbidden.lookup_wide': { fields: titled, params: {} },
+    'auth.forbidden.lookup_project': { fields: titled, params: {} },
+    'lookup.limited.person': { fields: hinted, params: { max: 'number' } },
+    'lookup.limited.connection': { fields: hinted, params: { max: 'number' } },
+    'connection.disabled.lookup': { fields: hinted, params: {} },
+    'lookup.unsupported.offers': { fields: hinted, params: { kind: 'string', lists: 'list' } },
+    'lookup.unsupported.none': { fields: hinted, params: { kind: 'string' } },
+    'validation.failed.lookup_needed': { fields: titled, params: { name: 'string', max: 'number' } },
+    'validation.failed.lookup_param': { fields: titled, params: { name: 'string', max: 'number' } },
+    'validation.failed.lookup_query': { fields: titled, params: { max: 'number' } },
+    // GitHub, asked for a list
+    'github.lookup_token_refused': { fields: advised, params: {} },
+    'github.lookup_barred': { fields: hint, params: {} },
+    'github.may_not_read_files': { fields: advised, params: { repo: 'string', needs: 'string' } },
+    // The list is one of a closed set, so that each language calls it by its own word.
+    'github.may_not_list': {
+        fields: advised,
+        params: { resource: ['workflows', 'branches', 'tags'], repo: 'string', needs: 'string' }
+    },
+    'github.list_refused': {
+        fields: advised,
+        params: { resource: ['workflows', 'branches', 'tags'], repo: 'string' }
+    },
+    'github.list_not_found': {
+        fields: advised,
+        params: { resource: ['workflows', 'branches', 'tags'], repo: 'string' }
+    },
+    'github.file_not_found.ref': {
+        fields: advised,
+        params: { file: 'string', repo: 'string', ref: 'string' }
+    },
+    'github.file_not_found.default': { fields: advised, params: { file: 'string', repo: 'string' } },
+    'github.file_refused': { fields: advised, params: { file: 'string', repo: 'string' } },
+    'github.no_list': { fields: message, params: {} },
+    'github.workflow_template': { fields: message, params: {} },
+    'github.name_workflow': { fields: message, params: {} },
+    'github.branch_template': { fields: message, params: {} },
+    'github.file_too_large': { fields: message, params: { file: 'string', kb: 'number' } },
+    'github.file_unreadable': { fields: message, params: { file: 'string', repo: 'string' } },
+    'github.file_not_utf8': { fields: message, params: { file: 'string' } },
+    'github.file_not_dispatched.ref': { fields: message, params: { file: 'string', ref: 'string' } },
+    'github.file_not_dispatched.default': { fields: message, params: { file: 'string' } },
+    'github.file_not_yaml.ref': { fields: message, params: { file: 'string', ref: 'string' } },
+    'github.file_not_yaml.default': { fields: message, params: { file: 'string' } }
 } as const satisfies Record<string, Saying>

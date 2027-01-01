@@ -622,6 +622,8 @@ export interface LookupList {
     itemsWhole?: true
     /** Why what the list is of cannot be used, and what to do. */
     unusable?: string
+    /** Names the sentence of `unusable`, where the server has one for it. */
+    unusableWords?: Words
 }
 
 /** A kind of executor an action may use. */

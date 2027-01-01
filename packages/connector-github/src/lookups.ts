@@ -10,13 +10,16 @@ import {
     type LookupInput,
     type LookupItem,
     type LookupManifest,
-    type LookupResult
+    type LookupResult,
+    said,
+    type Words
 } from '@grantgate/connector-sdk'
 import {
     GitHubClient,
     githubError,
     holdsRepositories,
     INCOMPLETE,
+    type Operation,
     type Permissions,
     splitRepo,
     unusableAnswer
@@ -102,7 +105,7 @@ interface Page {
 }
 
 /** The list an answer holds, itself or under `key`. */
-async function pageOf(response: Response, operation: string, key?: string): Promise<Page> {
+async function pageOf(response: Response, operation: Operation, key?: string): Promise<Page> {
     let answer: unknown
 
     try {
@@ -144,19 +147,22 @@ async function readPages(
 }
 
 /** What GitHub's refusal of an installation token means: it was revoked, and is forgotten by now. */
-async function revoked(response: Response, operation: string, now: Date) {
+async function revoked(response: Response, operation: Operation, now: Date) {
     const refused = await githubError(response, operation, {
         now,
-        message: 'GitHub refused the installation token.',
-        hint: 'Try again: Grant asks for a new one.'
+        ...said('github.lookup_token_refused', {
+            message: 'GitHub refused the installation token.',
+            hint: 'Try again: Grant asks for a new one.'
+        })
     })
 
     return refused.amended({ retryable: true })
 }
 
 /** What may stand between Grant and a list it holds a token for. */
-const BARRED =
-    'Check that the organization’s IP allow list lets the Grant server through, and that the App’s installation is not suspended.'
+const BARRED = said('github.lookup_barred', {
+    hint: 'Check that the organization’s IP allow list lets the Grant server through, and that the App’s installation is not suspended.'
+})
 
 /** GitHub counts each installation’s hourly limit apart: one that is used up stops nothing else. */
 const ofInstallation = (error: ConnectorError, { headers }: Response) =>
@@ -179,7 +185,12 @@ const limitsAll = (error: ConnectorError) =>
 
 /** A token for a whole installation, to read which repositories it has and no more. */
 const ACCOUNT_TOKEN: Permissions = { metadata: 'read' }
-const LISTING_REPOS = 'Listing an installation’s repositories'
+const LISTING_REPOS: Operation = { text: 'Listing an installation’s repositories', of: 'repositories' }
+const LISTING_INSTALLATIONS: Operation = {
+    text: 'Listing the GitHub App installations',
+    of: 'installations'
+}
+const READING_WORKFLOW: Operation = { text: 'Reading a workflow file', of: 'workflow' }
 
 /** The page to read next of one installation’s repositories, with its token once it has one. */
 interface Account {
@@ -198,7 +209,7 @@ async function accountPage(
     const ask = async (token: string) => ({
         token,
         response: await client.request(`/installation/repositories?per_page=${PER_PAGE}&page=${page}`, {
-            operation: LISTING_REPOS,
+            operation: LISTING_REPOS.text,
             token,
             maxResponseBytes: REPOS_PAGE_BYTES
         })
@@ -221,7 +232,7 @@ async function accountPage(
             throw await revoked(response, LISTING_REPOS, now)
         }
 
-        const hint = response.status === 403 ? { hint: BARRED } : {}
+        const hint = response.status === 403 ? BARRED : {}
 
         throw ofInstallation(await githubError(response, LISTING_REPOS, { now, ...hint }), response)
     }
@@ -230,12 +241,14 @@ async function accountPage(
 }
 
 async function repositories(ctx: ConnectorContext, client: GitHubClient, room: Room): Promise<LookupResult> {
-    const listing = 'Listing the GitHub App installations'
     const working = await readPages(
         async (page) =>
             pageOf(
-                await client.asApp(`/app/installations?per_page=${PER_PAGE}&page=${page}`, listing),
-                listing
+                await client.asApp(
+                    `/app/installations?per_page=${PER_PAGE}&page=${page}`,
+                    LISTING_INSTALLATIONS
+                ),
+                LISTING_INSTALLATIONS
             ),
         MAX_INSTALLATIONS,
         room,
@@ -337,13 +350,16 @@ const REPO_LISTS: Record<string, RepoList> = {
     }
 }
 
+/** How the App is given a permission it was refused for the want of. */
+const approve = (needs: string) =>
+    `Give the App ${needs} in its settings and have an owner of the account approve it. Check too that the repository is in the installation, and that the installation is not suspended.`
+
 /** A token for one repository. GitHub issues none where the App was not given the permission. */
 async function repositoryToken(
     client: GitHubClient,
     repo: string,
     permissions: Permissions,
-    needs: string,
-    refused: string
+    refusal: { message: string; hint: string; words: Words }
 ) {
     try {
         return await client.installationToken(repo, permissions)
@@ -352,12 +368,7 @@ async function repositoryToken(
             throw error
         }
 
-        throw error.amended(
-            {
-                hint: `Give the App ${needs} in its settings and have an owner of the account approve it. Check too that the repository is in the installation, and that the installation is not suspended.`
-            },
-            refused
-        )
+        throw error.amended({ hint: refusal.hint, words: refusal.words }, refusal.message)
     }
 }
 
@@ -369,13 +380,23 @@ async function repositoryList(
     repo: string,
     room: Room
 ): Promise<LookupResult> {
-    const operation = `Listing a repository’s ${resource}`
+    const operation: Operation = {
+        text: `Listing a repository’s ${resource}`,
+        of: 'list',
+        name: resource
+    }
+    const { needs } = list
+    // Each list of REPO_LISTS is one the sentences name.
+    const named = resource as 'workflows' | 'branches' | 'tags'
     const token = await repositoryToken(
         client,
         repo,
         list.permissions,
-        list.needs,
-        `The GitHub App may not list the ${resource} of ${repo}.`
+        said('github.may_not_list', {
+            params: { resource: named, repo, needs },
+            message: `The GitHub App may not list the ${resource} of ${repo}.`,
+            hint: approve(needs)
+        })
     )
 
     const refusal = async (response: Response) => {
@@ -390,16 +411,22 @@ async function repositoryList(
         if (response.status === 403) {
             return githubError(response, operation, {
                 now,
-                message: `GitHub refused to list the ${resource} of ${repo}.`,
-                hint: BARRED
+                ...said('github.list_refused', {
+                    params: { resource: named, repo },
+                    message: `GitHub refused to list the ${resource} of ${repo}.`,
+                    hint: BARRED.hint
+                })
             })
         }
 
         if (response.status === 404) {
             return githubError(response, operation, {
                 now,
-                message: `GitHub found no ${resource} to list in ${repo}.`,
-                hint: 'Check that the repository is still in the App installation.'
+                ...said('github.list_not_found', {
+                    params: { resource: named, repo },
+                    message: `GitHub found no ${resource} to list in ${repo}.`,
+                    hint: 'Check that the repository is still in the App installation.'
+                })
             })
         }
 
@@ -410,7 +437,7 @@ async function repositoryList(
         async (page) => {
             const response = await client.request(
                 `/repos/${repo}/${list.path}?per_page=${PER_PAGE}&page=${page}`,
-                { operation, token }
+                { operation: operation.text, token }
             )
 
             // The token is the installation's, and so is the limit it is counted against.
@@ -426,8 +453,8 @@ async function repositoryList(
     return result(read.entries.map(list.item), read.more)
 }
 
-const refused = (message: string) =>
-    new ConnectorError('invalid_request', message, { retryable: false, sentToProvider: 'no' })
+const refused = ({ message, words }: { message: string; words: Words }) =>
+    new ConnectorError('invalid_request', message, { retryable: false, sentToProvider: 'no', words })
 
 /** A workflow by the name of its file, which the API takes as one part of a path. */
 const WORKFLOW_FILE = /^[^/\\\p{Cc}]{1,250}\.ya?ml$/iu
@@ -499,30 +526,42 @@ async function workflowInputs(
     file: string,
     ref: string | undefined
 ): Promise<LookupResult> {
-    const operation = 'Reading a workflow file'
+    const operation = READING_WORKFLOW
     const on = ref === undefined ? 'its default branch' : ref
     const permissions: Permissions = { contents: 'read' }
+    const needs = 'Contents: Read-only'
     const token = await repositoryToken(
         client,
         repo,
         permissions,
-        'Contents: Read-only',
-        `The GitHub App may not read the files of ${repo}.`
+        said('github.may_not_read_files', {
+            params: { repo, needs },
+            message: `The GitHub App may not read the files of ${repo}.`,
+            hint: approve(needs)
+        })
     )
     const query = ref === undefined ? '' : `?ref=${encodeURIComponent(ref)}`
-    const cannot = (unusable: string, more: Pick<LookupResult, 'notStartable'> = {}): LookupResult => ({
+    const cannot = (
+        { message, words }: { message: string; words: Words },
+        more: Pick<LookupResult, 'notStartable'> = {}
+    ): LookupResult => ({
         items: [],
         incomplete: false,
-        unusable,
+        unusable: message,
+        unusableWords: words,
         ...more
     })
-    const tooLarge = `${file} is over ${MAX_WORKFLOW_BYTES / 1024} KB, so Grant does not read it. Type the inputs it declares.`
+    const kb = MAX_WORKFLOW_BYTES / 1024
+    const tooLarge = said('github.file_too_large', {
+        params: { file, kb },
+        message: `${file} is over ${kb} KB, so Grant does not read it. Type the inputs it declares.`
+    })
     let response: Response
 
     try {
         response = await client.request(
             `/repos/${repo}/contents/.github/workflows/${encodeURIComponent(file)}${query}`,
-            { operation, token }
+            { operation: operation.text, token }
         )
     } catch (error) {
         // A file of some 750 KB makes an answer over what is read of one: the same is to be said of it.
@@ -538,17 +577,24 @@ async function workflowInputs(
             throw await revoked(response, operation, now)
         }
 
-        const said =
+        const missing = {
+            message: `GitHub found no .github/workflows/${file} in ${repo} on ${on}.`,
+            hint: 'Check the file name and the branch, and that the repository is still in the App installation.'
+        }
+        const why =
             response.status === 404
-                ? {
-                      message: `GitHub found no .github/workflows/${file} in ${repo} on ${on}.`,
-                      hint: 'Check the file name and the branch, and that the repository is still in the App installation.'
-                  }
+                ? ref === undefined
+                    ? said('github.file_not_found.default', { params: { file, repo }, ...missing })
+                    : said('github.file_not_found.ref', { params: { file, repo, ref }, ...missing })
                 : response.status === 403
-                  ? { message: `GitHub refused to read ${file} in ${repo}.`, hint: BARRED }
+                  ? said('github.file_refused', {
+                        params: { file, repo },
+                        message: `GitHub refused to read ${file} in ${repo}.`,
+                        hint: BARRED.hint
+                    })
                   : {}
 
-        throw ofInstallation(await githubError(response, operation, { now, ...said }), response)
+        throw ofInstallation(await githubError(response, operation, { now, ...why }), response)
     }
 
     let answer: unknown
@@ -565,8 +611,14 @@ async function workflowInputs(
         return cannot(
             {
                 size: tooLarge,
-                kind: `.github/workflows/${file} in ${repo} is not a file Grant can read. Check the name of the workflow.`,
-                text: `${file} is not UTF-8 text. Save it as UTF-8 and push it again, or type the inputs it declares.`
+                kind: said('github.file_unreadable', {
+                    params: { file, repo },
+                    message: `.github/workflows/${file} in ${repo} is not a file Grant can read. Check the name of the workflow.`
+                }),
+                text: said('github.file_not_utf8', {
+                    params: { file },
+                    message: `${file} is not UTF-8 text. Save it as UTF-8 and push it again, or type the inputs it declares.`
+                })
             }[read.fault]
         )
     }
@@ -574,14 +626,27 @@ async function workflowInputs(
     const workflow = readWorkflow(read.text)
 
     if ('fault' in workflow) {
-        return workflow.fault === 'trigger'
-            ? cannot(
-                  `${file} on ${on} has no workflow_dispatch trigger, so Grant cannot start it. Add \`on: workflow_dispatch\` to the workflow.`,
-                  { notStartable: true }
-              )
-            : cannot(
-                  `${file} on ${on} is not YAML that Grant can read. Open it on GitHub, which shows what is wrong, and correct it; or type the inputs it declares.`
-              )
+        const untriggered = {
+            message: `${file} on ${on} has no workflow_dispatch trigger, so Grant cannot start it. Add \`on: workflow_dispatch\` to the workflow.`
+        }
+        const unread = {
+            message: `${file} on ${on} is not YAML that Grant can read. Open it on GitHub, which shows what is wrong, and correct it; or type the inputs it declares.`
+        }
+
+        if (workflow.fault === 'trigger') {
+            return cannot(
+                ref === undefined
+                    ? said('github.file_not_dispatched.default', { params: { file }, ...untriggered })
+                    : said('github.file_not_dispatched.ref', { params: { file, ref }, ...untriggered }),
+                { notStartable: true }
+            )
+        }
+
+        return cannot(
+            ref === undefined
+                ? said('github.file_not_yaml.default', { params: { file }, ...unread })
+                : said('github.file_not_yaml.ref', { params: { file, ref }, ...unread })
+        )
     }
 
     let whole = !workflow.cut
@@ -621,25 +686,40 @@ export async function githubLookup(
 
     const list = Object.hasOwn(REPO_LISTS, resource) ? REPO_LISTS[resource] : undefined
 
-    if (!list && resource !== 'workflow_inputs') throw refused('GitHub connections offer no such list.')
+    if (!list && resource !== 'workflow_inputs')
+        throw refused(said('github.no_list', { message: 'GitHub connections offer no such list.' }))
 
     const { repo = '', workflow = '', ref } = params
 
     // Only a name can be asked about, so no other path of the API can be reached through it.
-    if (!splitRepo(repo)) throw refused('Choose the repository as owner/name.')
+    if (!splitRepo(repo)) {
+        throw refused(
+            said('executor.github.invalid_repo', { message: 'Choose the repository as owner/name.' })
+        )
+    }
     if (list) return repositoryList(ctx, client, resource, list, repo, room)
 
     if (workflow.includes('{{')) {
         throw refused(
-            'The workflow is written as a template, so there is no one file to read. Type the inputs the workflow declares.'
+            said('github.workflow_template', {
+                message:
+                    'The workflow is written as a template, so there is no one file to read. Type the inputs the workflow declares.'
+            })
         )
     }
     if (!WORKFLOW_FILE.test(workflow)) {
-        throw refused('Name the workflow by its file, such as deploy.yml, to see its inputs.')
+        throw refused(
+            said('github.name_workflow', {
+                message: 'Name the workflow by its file, such as deploy.yml, to see its inputs.'
+            })
+        )
     }
     if (ref?.includes('{{')) {
         throw refused(
-            'The branch is written as a template, so there is no one file to read. Type the inputs the workflow declares.'
+            said('github.branch_template', {
+                message:
+                    'The branch is written as a template, so there is no one file to read. Type the inputs the workflow declares.'
+            })
         )
     }
 

@@ -13,7 +13,7 @@ import {
 } from '@grantgate/connector-sdk'
 import type { Clock } from '@grantgate/core'
 import type { ConfigStore, ConnectionRow, ConnectionStore, ProjectRoleStore } from '@grantgate/db'
-import { said } from '@grantgate/words'
+import { joined, said } from '@grantgate/words'
 import type { Context, Hono, MiddlewareHandler } from 'hono'
 import { describe } from './api-docs.ts'
 import * as api from './connection-lookups.docs.ts'
@@ -191,7 +191,10 @@ export function connectionLists(read: ReadLookup, { clock, log }: Pick<LookupRou
 }
 
 /** What of a list holds `query`, as much of it as is answered at once. */
-function matching({ items, incomplete, unusable, itemsWhole }: LookupResult, query: string): LookupResult {
+function matching(
+    { items, incomplete, unusable, unusableWords, itemsWhole }: LookupResult,
+    query: string
+): LookupResult {
     const wanted = query.toLowerCase()
     const found = wanted
         ? items.filter(
@@ -204,24 +207,29 @@ function matching({ items, incomplete, unusable, itemsWhole }: LookupResult, que
         incomplete: incomplete || found.length > MAX_ITEMS,
         // Said only where what is answered still names every one.
         ...(itemsWhole && found.length === items.length && found.length <= MAX_ITEMS && { itemsWhole }),
-        ...(unusable !== undefined && { unusable })
+        ...(unusable !== undefined && { unusable, ...(unusableWords && { unusableWords }) })
     }
 }
 
 /** The answer to a connector's refusal, in its own words: never the provider's. */
 function refused(c: Context, error: ConnectorError) {
-    const { hint, providerStatus, retryAfterMs } = error.options
-    const said = { detail: error.message, ...(hint && { hint }) }
+    const { hint, providerStatus, retryAfterMs, words: named } = error.options
+    // The connector names its message and hint: what is its message is the answer's detail.
+    const { words } = joined(
+        [{ message: error.message, words: named }],
+        hint === undefined ? [] : [{ hint, words: named }]
+    )
+    const answer = { detail: error.message, ...(hint && { hint }), ...(words && { words }) }
 
     if (error.code === 'rate_limited') {
         const seconds = Math.ceil((retryAfterMs ?? 60_000) / 1000)
         c.header('retry-after', String(seconds))
 
-        return problem(c, { status: 429, code: 'lookup.rate_limited', title: 'Asked to wait', ...said })
+        return problem(c, { status: 429, code: 'lookup.rate_limited', title: 'Asked to wait', ...answer })
     }
 
     if (error.code === 'not_found') {
-        return problem(c, { status: 422, code: 'lookup.not_found', title: 'Not found there', ...said })
+        return problem(c, { status: 422, code: 'lookup.not_found', title: 'Not found there', ...answer })
     }
 
     if (error.code === 'auth_failed') {
@@ -229,20 +237,20 @@ function refused(c: Context, error: ConnectorError) {
             status: 422,
             code: 'lookup.auth_failed',
             title: 'Could not sign in',
-            ...said
+            ...answer
         })
     }
 
     // Not 403: that is what the person themselves may not do. GitHub refuses a token that asks too much with 422.
     if (error.code === 'permission_denied' || providerStatus === 422) {
-        return problem(c, { status: 422, code: 'lookup.forbidden', title: 'Not allowed there', ...said })
+        return problem(c, { status: 422, code: 'lookup.forbidden', title: 'Not allowed there', ...answer })
     }
 
     if (error.code === 'invalid_request' && providerStatus === undefined) {
-        return problem(c, { status: 422, code: 'lookup.invalid', title: 'Cannot be read', ...said })
+        return problem(c, { status: 422, code: 'lookup.invalid', title: 'Cannot be read', ...answer })
     }
 
-    return problem(c, { status: 502, code: 'lookup.unavailable', title: 'Could not be read', ...said })
+    return problem(c, { status: 502, code: 'lookup.unavailable', title: 'Could not be read', ...answer })
 }
 
 export function lookupRoutes(
@@ -263,11 +271,12 @@ export function lookupRoutes(
         if (access.permissions.has('project.configure')) return undefined
 
         if (isWide(resource)) {
-            return forbidden(
-                c,
-                'project.configure',
-                'Only the organization’s owners and admins can list everything a connection reaches. Type the repository as owner/name: its workflows, branches and tags, and the inputs of its workflows, can be listed for a project you configure.'
-            )
+            const { detail, words } = said('auth.forbidden.lookup_wide', {
+                title: 'Needs project.configure',
+                detail: 'Only the organization’s owners and admins can list everything a connection reaches. Type the repository as owner/name: its workflows, branches and tags, and the inputs of its workflows, can be listed for a project you configure.'
+            })
+
+            return forbidden(c, 'project.configure', detail, words)
         }
 
         const ref = c.req.query('project')
@@ -276,11 +285,12 @@ export function lookupRoutes(
 
         if (there?.permissions.has('project.configure')) return undefined
 
-        return forbidden(
-            c,
-            'project.configure',
-            'Listing what a connection reaches needs a project you configure: name it with ?project=.'
-        )
+        const { detail, words } = said('auth.forbidden.lookup_project', {
+            title: 'Needs project.configure',
+            detail: 'Listing what a connection reaches needs a project you configure: name it with ?project=.'
+        })
+
+        return forbidden(c, 'project.configure', detail, words)
     }
 
     app.get('/:id/lookup/:resource', describe(api.lookup))
@@ -296,9 +306,12 @@ export function lookupRoutes(
             return problem(c, {
                 status: 429,
                 code: 'lookup.limited',
-                title: 'Asked too often',
-                detail: `Lists are read at most ${requests.max} times a minute for one person.`,
-                hint: 'Try again in a minute, or type the value.'
+                ...said('lookup.limited.person', {
+                    params: { max: requests.max },
+                    title: 'Asked too often',
+                    detail: `Lists are read at most ${requests.max} times a minute for one person.`,
+                    hint: 'Try again in a minute, or type the value.'
+                })
             })
         }
 
@@ -312,8 +325,10 @@ export function lookupRoutes(
             return problem(c, {
                 status: 404,
                 code: 'not_found',
-                title: 'Connection not found',
-                detail: 'There is no such connection in this organization.'
+                ...said('not_found.connection', {
+                    title: 'Connection not found',
+                    detail: 'There is no such connection in this organization.'
+                })
             })
         }
 
@@ -352,9 +367,11 @@ export function lookupRoutes(
             return problem(c, {
                 status: 409,
                 code: 'connection.disabled',
-                title: 'Turned off',
-                detail: 'This connection is turned off, so Grant does not use it.',
-                hint: 'Turn it on first.'
+                ...said('connection.disabled.lookup', {
+                    title: 'Turned off',
+                    detail: 'This connection is turned off, so Grant does not use it.',
+                    hint: 'Turn it on first.'
+                })
             })
         }
 
@@ -363,14 +380,26 @@ export function lookupRoutes(
         const unsupported = () => {
             const offered = declared || !lists ? [] : (manifest?.lookups ?? []).map((each) => each.resource)
 
+            const kind = manifest?.displayName ?? row.kind
+            const title = 'No such list'
+            const detail = `${kind} connections offer no such list.`
+
             return problem(c, {
                 status: 404,
                 code: 'lookup.unsupported',
-                title: 'No such list',
-                detail: `${manifest?.displayName ?? row.kind} connections offer no such list.`,
-                hint: offered.length
-                    ? `They offer ${offered.join(', ')}.`
-                    : 'They offer no lists: type the value.'
+                ...(offered.length
+                    ? said('lookup.unsupported.offers', {
+                          params: { kind, lists: offered },
+                          title,
+                          detail,
+                          hint: `They offer ${offered.join(', ')}.`
+                      })
+                    : said('lookup.unsupported.none', {
+                          params: { kind },
+                          title,
+                          detail,
+                          hint: 'They offer no lists: type the value.'
+                      }))
             })
         }
 
@@ -388,13 +417,22 @@ export function lookupRoutes(
             if (!value && !needed.includes(name)) continue
 
             if (!value || value.length > MAX_PARAM) {
+                const params = { name, max: MAX_PARAM }
+
                 return problem(c, {
                     status: 422,
                     code: 'validation.failed',
-                    title: 'Invalid request',
-                    detail: needed.includes(name)
-                        ? `Say which ${name} the list is of with ?${name}=, at most ${MAX_PARAM} characters.`
-                        : `?${name}= is at most ${MAX_PARAM} characters.`
+                    ...(needed.includes(name)
+                        ? said('validation.failed.lookup_needed', {
+                              params,
+                              title: 'Invalid request',
+                              detail: `Say which ${name} the list is of with ?${name}=, at most ${MAX_PARAM} characters.`
+                          })
+                        : said('validation.failed.lookup_param', {
+                              params,
+                              title: 'Invalid request',
+                              detail: `?${name}= is at most ${MAX_PARAM} characters.`
+                          }))
                 })
             }
 
@@ -405,8 +443,11 @@ export function lookupRoutes(
             return problem(c, {
                 status: 422,
                 code: 'validation.failed',
-                title: 'Invalid request',
-                detail: `?q= is at most ${MAX_QUERY} characters.`
+                ...said('validation.failed.lookup_query', {
+                    params: { max: MAX_QUERY },
+                    title: 'Invalid request',
+                    detail: `?q= is at most ${MAX_QUERY} characters.`
+                })
             })
         }
 
@@ -427,9 +468,12 @@ export function lookupRoutes(
             return problem(c, {
                 status: 429,
                 code: 'lookup.limited',
-                title: 'Asked too often',
-                detail: `A connection’s lists are read from its provider at most ${READS_PER_MINUTE} times a minute: its limits are shared with the runs.`,
-                hint: 'Try again in a minute, or type the value.'
+                ...said('lookup.limited.connection', {
+                    params: { max: READS_PER_MINUTE },
+                    title: 'Asked too often',
+                    detail: `A connection’s lists are read from its provider at most ${READS_PER_MINUTE} times a minute: its limits are shared with the runs.`,
+                    hint: 'Try again in a minute, or type the value.'
+                })
             })
         }
 

@@ -15,6 +15,8 @@ import {
 } from '@grantgate/connector-sdk/testing'
 import { uuidv7Generator } from '@grantgate/core'
 import { type ConnectionRow, openSqlite, type Store } from '@grantgate/db'
+import type { Joined, Words } from '@grantgate/words'
+import { untold } from '@grantgate/words/testing'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { fakeAuth, type Person, seatMember } from './auth.fixtures.ts'
 import { lookupWith } from './connection-lookups.ts'
@@ -93,8 +95,17 @@ describe('a connection’s lists over HTTP', () => {
         return ((await response.json()) as List).items.map((item) => item.value)
     }
 
+    /** A refusal, once it is seen to tell nothing beside its English. */
     const refusal = async (response: Response) => {
-        const body = (await response.json()) as { code: string; detail: string; hint?: string }
+        const body = (await response.json()) as {
+            code: string
+            detail: string
+            hint?: string
+            words?: Words | Joined
+        }
+
+        // A connector names its sentences as messages; the answer carries the first as its detail.
+        expect(untold({ ...body, message: body.detail }), body.detail).toEqual([])
 
         return { status: response.status, ...body }
     }
@@ -253,7 +264,11 @@ describe('a connection’s lists over HTTP', () => {
 
         const refused = await refusal(await list(admin, id, 'repos?project=web'))
 
-        expect(refused).toMatchObject({ status: 403, code: 'auth.forbidden' })
+        expect(refused).toMatchObject({
+            status: 403,
+            code: 'auth.forbidden',
+            words: { id: 'auth.forbidden.lookup_wide' }
+        })
         expect(refused.detail).toContain('Type the repository as owner/name')
     })
 
@@ -270,9 +285,11 @@ describe('a connection’s lists over HTTP', () => {
         const before = asked()
 
         for (const connection of [id, ids.next()]) {
+            // The same sentence whether the connection is there or not.
             expect(await refusal(await list(builder, connection, path))).toMatchObject({
                 status: 403,
-                code: 'auth.forbidden'
+                code: 'auth.forbidden',
+                words: { id: 'auth.forbidden.lookup_project' }
             })
         }
 
@@ -353,7 +370,8 @@ describe('a connection’s lists over HTTP', () => {
 
         expect(await refusal(await list(owner, id, 'repos?project=nothing'))).toMatchObject({
             status: 404,
-            code: 'not_found'
+            code: 'not_found',
+            words: { id: 'not_found.project' }
         })
         expect(asked()).toBe(0)
     })
@@ -371,8 +389,12 @@ describe('a connection’s lists over HTTP', () => {
         const theirs = await refusal(await list(outsider, id, 'repos'))
         const none = await refusal(await list(outsider, ids.next(), 'repos'))
 
-        expect(theirs).toMatchObject({ status: 404, code: 'not_found' })
-        expect(theirs.detail).toBe(none.detail)
+        expect(theirs).toMatchObject({
+            status: 404,
+            code: 'not_found',
+            words: { id: 'not_found.connection' }
+        })
+        expect([theirs.detail, theirs.words]).toEqual([none.detail, none.words])
         expect(asked()).toBe(0)
     })
 
@@ -405,7 +427,8 @@ describe('a connection’s lists over HTTP', () => {
 
         expect(await refusal(await list(owner, id, 'repos'))).toMatchObject({
             status: 409,
-            code: 'connection.disabled'
+            code: 'connection.disabled',
+            words: { id: 'connection.disabled.lookup' }
         })
     })
 
@@ -535,7 +558,8 @@ describe('a connection’s lists over HTTP', () => {
         expect(await refusal(await list(owner, id, 'secrets?repo=acme/shop'))).toMatchObject({
             status: 404,
             code: 'lookup.unsupported',
-            hint: 'They offer repos, workflows, branches, tags, workflow_inputs.'
+            hint: 'They offer repos, workflows, branches, tags, workflow_inputs.',
+            words: { id: 'lookup.unsupported.offers' }
         })
 
         const other = await call(owner, 'POST', '/connections', {
@@ -549,7 +573,8 @@ describe('a connection’s lists over HTTP', () => {
         expect(await refusal(await list(owner, http, 'repos'))).toMatchObject({
             status: 404,
             code: 'lookup.unsupported',
-            hint: 'They offer no lists: type the value.'
+            hint: 'They offer no lists: type the value.',
+            words: { id: 'lookup.unsupported.none', params: { kind: 'HTTP request' } }
         })
     })
 
@@ -567,7 +592,11 @@ describe('a connection’s lists over HTTP', () => {
         const limited = await list(owner, id, 'repos')
 
         expect(limited.headers.get('retry-after')).toBe('60')
-        expect(await refusal(limited)).toMatchObject({ status: 429, code: 'lookup.limited' })
+        expect(await refusal(limited)).toMatchObject({
+            status: 429,
+            code: 'lookup.limited',
+            words: { id: 'lookup.limited.connection', params: { max: 10 } }
+        })
         expect(asked()).toBe(before)
         expect((await list(owner, other, 'repos')).status).toBe(200)
 
@@ -588,7 +617,8 @@ describe('a connection’s lists over HTTP', () => {
 
         expect(await refusal(await list(owner, id, 'repos'))).toMatchObject({
             status: 429,
-            code: 'lookup.limited'
+            code: 'lookup.limited',
+            words: { id: 'lookup.limited.person', params: { max: 60 } }
         })
         expect((await list(person({ [org]: 'admin' }), id, 'repos')).status).toBe(200)
     })
@@ -632,7 +662,8 @@ describe('a connection’s lists over HTTP', () => {
         expect(await (await of('broken.yml')).json()).toEqual({
             items: [],
             incomplete: false,
-            unusable: expect.stringContaining('broken.yml')
+            unusable: expect.stringContaining('broken.yml'),
+            unusableWords: { id: 'github.file_not_yaml.default', params: { file: 'broken.yml' } }
         })
     })
 
@@ -652,21 +683,41 @@ describe('a connection’s lists over HTTP', () => {
         expect(narrowed).not.toHaveProperty('itemsWhole')
     })
 
-    it.each<[string, number, string]>([
-        ['secrets?repo=acme/shop', 404, 'lookup.unsupported'],
-        ['workflow_inputs?repo=acme/shop', 422, 'validation.failed'],
-        [`workflow_inputs?repo=acme/shop&workflow=a.yml&ref=${'x'.repeat(201)}`, 422, 'validation.failed'],
-        ['workflow_inputs?repo=acme/shop&workflow=absent.yml', 422, 'lookup.not_found'],
-        ['branches', 422, 'validation.failed'],
-        [`branches?repo=acme/${'x'.repeat(200)}`, 422, 'validation.failed'],
-        [`repos?q=${'x'.repeat(101)}`, 422, 'validation.failed'],
-        ['branches?repo=acme', 422, 'lookup.invalid'],
-        ['branches?repo=other/secret', 422, 'lookup.not_found']
-    ])('refuses %s', async (path, status, code) => {
+    it.each<[string, number, string, string]>([
+        ['secrets?repo=acme/shop', 404, 'lookup.unsupported', 'lookup.unsupported.offers'],
+        ['workflow_inputs?repo=acme/shop', 422, 'validation.failed', 'validation.failed.lookup_needed'],
+        [
+            `workflow_inputs?repo=acme/shop&workflow=a.yml&ref=${'x'.repeat(201)}`,
+            422,
+            'validation.failed',
+            'validation.failed.lookup_param'
+        ],
+        [
+            'workflow_inputs?repo=acme/shop&workflow=absent.yml',
+            422,
+            'lookup.not_found',
+            'github.file_not_found.default'
+        ],
+        ['branches', 422, 'validation.failed', 'validation.failed.lookup_needed'],
+        [
+            `branches?repo=acme/${'x'.repeat(200)}`,
+            422,
+            'validation.failed',
+            'validation.failed.lookup_needed'
+        ],
+        [`repos?q=${'x'.repeat(101)}`, 422, 'validation.failed', 'validation.failed.lookup_query'],
+        ['branches?repo=acme', 422, 'lookup.invalid', 'executor.github.invalid_repo'],
+        ['branches?repo=other/secret', 422, 'lookup.not_found', 'github.not_installed']
+    ])('refuses %s', async (path, status, code, sentence) => {
         const owner = person({ [org]: 'owner' })
         const id = await connect(owner)
 
-        expect(await refusal(await list(owner, id, path))).toMatchObject({ status, code })
+        const refused = await refusal(await list(owner, id, path))
+        const { words } = refused
+        const named = words && ('id' in words ? words : words.message?.[0])
+
+        expect(refused).toMatchObject({ status, code })
+        expect(named).toMatchObject({ id: sentence })
     })
 
     it('says what the App may not read, and that its key is refused', async () => {
@@ -680,6 +731,10 @@ describe('a connection’s lists over HTTP', () => {
         expect(forbidden.detail).toBe('The GitHub App may not list the branches of acme/shop.')
         expect(forbidden.hint).toContain('Contents: Read-only')
         expect(JSON.stringify(forbidden)).not.toContain('words of GitHub')
+        expect(forbidden.words).toMatchObject({
+            message: [{ id: 'github.may_not_list' }],
+            hint: [{ id: 'github.may_not_list' }]
+        })
 
         fake.failNext('installations', { status: 401 })
 

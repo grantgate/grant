@@ -178,7 +178,7 @@ export function ErrorNote({
     const { lead } = error as { lead?: string }
     const quoting = errorQuoting(error)
     const said = quoting ? (
-        kept(quoting.words, 'detail', quoting.english)
+        kept(quoting.words, quoting.field, quoting.english)
     ) : lang ? (
         <span lang={lang}>{word}</span>
     ) : (
