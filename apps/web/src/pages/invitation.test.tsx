@@ -681,6 +681,51 @@ describe('the invitation page', () => {
         expect(cached()).not.toContain(TOKEN)
     })
 
+    it('says in Thai why a link is refused, and marks a sentence it has no Thai for', async () => {
+        const detail = 'This invitation was sent to another address than invited@acme.test.'
+        server.view = {
+            status: 403,
+            body: {
+                code: 'invitation.other_address',
+                detail,
+                words: { id: 'invitation.other_address', params: { email: 'invited@acme.test' } }
+            }
+        }
+        await chooseLocale('th')
+        await render('/invitations/i-1', `#token=${TOKEN}`)
+
+        expect(container.textContent).toContain('คำเชิญนี้ส่งไปอีเมลอื่น ไม่ใช่ invited@acme.test')
+        expect(container.textContent).not.toContain(detail)
+
+        await act(async () => root.unmount())
+        root = createRoot(container)
+        server.view = {
+            status: 404,
+            body: { code: 'invitation.unusable', detail: 'This invitation link does not work.' }
+        }
+        await render('/invitations/i-1', `#token=${TOKEN}`)
+
+        expect(container.querySelector('p[lang="en"]')?.textContent).toBe(
+            'This invitation link does not work.'
+        )
+    })
+
+    it('says in Thai that a link no longer works', async () => {
+        server.view = {
+            status: 404,
+            body: {
+                code: 'invitation.unusable',
+                detail: 'This invitation link does not work.',
+                words: { id: 'invitation.unusable' }
+            }
+        }
+        await chooseLocale('th')
+        await render('/invitations/i-1', `#token=${TOKEN}`)
+
+        expect(container.textContent).toContain('ขอลิงก์ใหม่จากคนที่เชิญคุณ')
+        expect(container.querySelector('p[lang="en"]')).toBeNull()
+    })
+
     it('removes the token when accepting says the link is gone', async () => {
         server.accept = {
             status: 404,
@@ -899,6 +944,22 @@ describe('the invitation page', () => {
 })
 
 describe('the invitation page in Thai', () => {
+    it('marks the English of a member already, found when accepting', async () => {
+        await chooseLocale('th')
+        server.accept = {
+            status: 409,
+            body: {
+                code: 'invitation.already_member',
+                detail: 'You are a member of Acme already.',
+                organizationId: 'o-1'
+            }
+        }
+        await render('/invitations/i-1', `#token=${TOKEN}`)
+        await press('รับคำเชิญ')
+
+        expect(container.querySelector('p[lang="en"]')?.textContent).toBe('You are a member of Acme already.')
+    })
+
     it('says the invitation in Thai and keeps an accept refusal', async () => {
         await chooseLocale('th')
         server.accept = {

@@ -11,7 +11,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Trans, useTranslation } from 'react-i18next'
 import { ApiError, api, apiFor, type InvitationOffer } from '../api.ts'
 import { Door } from '../door.tsx'
-import { errorWord } from '../error-text.ts'
+import { errorLang, errorWord } from '../error-text.ts'
 import { i18n } from '../i18n.ts'
 import { useAskAgainWhenRefused } from '../org-gate.tsx'
 import { useSignInError } from '../sign-in-errors.ts'
@@ -253,7 +253,7 @@ function OneInvitation({ id }: { id: string }) {
     if (unusable) {
         return (
             <Door title={t('people.invitationUnusable')}>
-                <p>{errorWord(unusable) ?? unusable.message}</p>
+                <p lang={errorLang(unusable)}>{errorWord(unusable) ?? unusable.message}</p>
             </Door>
         )
     }
@@ -301,7 +301,7 @@ function OneInvitation({ id }: { id: string }) {
 
         return (
             <Door title={t('people.alreadyMember')}>
-                <p>{detail}</p>
+                <p lang={closed ? errorLang(closed) : undefined}>{detail}</p>
                 <Button onClick={leave}>{t('people.goToGrant')}</Button>
             </Door>
         )

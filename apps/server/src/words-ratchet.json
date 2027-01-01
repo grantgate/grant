@@ -10,7 +10,6 @@
     "apps/server/src/connector-runtime.ts": 2,
     "apps/server/src/dry-run.ts": 6,
     "apps/server/src/hooks.ts": 13,
-    "apps/server/src/invitations.ts": 31,
     "apps/server/src/jobs.ts": 4,
     "apps/server/src/legacy-release-ready.ts": 6,
     "apps/server/src/legacy-release-settings-routes.ts": 16,

@@ -7,12 +7,13 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { type AuthConfig, createAuth, createSetupTokens } from '@grantgate/auth'
 import { openSqlite, type Store } from '@grantgate/db'
+import { untold } from '@grantgate/words/testing'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Browser } from '../../../packages/auth/src/browser.fixtures.ts'
 import { createFakeIdp, type FakeIdp, type IdpUser } from '../../../packages/auth/src/fake-idp.fixtures.ts'
 import { ids } from '../../../packages/db/src/time.fixtures.ts'
 import { createInvitationTokens } from './invitation-token.ts'
-import type { InvitationEvent } from './invitations.ts'
+import { type InvitationEvent, otherRefusal } from './invitations.ts'
 import { createDescribedApp as createApp } from './openapi.fixtures.ts'
 
 const BASE = 'https://grant.test'
@@ -41,7 +42,11 @@ let taken: Array<{
 let address: string
 let people = 0
 
-function build(limits?: AuthConfig['limits'], routes = clock) {
+function build(
+    limits?: AuthConfig['limits'],
+    routes = clock,
+    over: Partial<ReturnType<typeof createAuth>> = {}
+) {
     const auth = createAuth({
         database: store.authDatabase,
         baseURL: BASE,
@@ -67,7 +72,7 @@ function build(limits?: AuthConfig['limits'], routes = clock) {
         version: 'test',
         baseUrl: BASE,
         identity: {
-            auth,
+            auth: { ...auth, ...over },
             setup: { setup: store, tokens: createSetupTokens(), clock, ids },
             providers: [],
             passkey: true,
@@ -185,6 +190,14 @@ const codeOf = async (response: Response) => {
     const [status, { code }] = await refusal(response)
 
     return [status, code]
+}
+
+/** The id of what a refusal says, whose parameters tell nothing its English does not. */
+async function named(response: Response) {
+    const [, said] = await refusal(response)
+    expect(untold(said)).toEqual([])
+
+    return (said.words as { id: string }).id
 }
 
 /** Someone new who is a member holding `role`, by the invitation of `by`. */
@@ -352,7 +365,10 @@ describe('an invitation', () => {
             answers.push([name, await refusal(await view(who, link)), await refusal(await accept(who, link))])
         }
 
-        const same = expect.objectContaining({ code: 'invitation.unusable' })
+        const same = expect.objectContaining({
+            code: 'invitation.unusable',
+            words: { id: 'invitation.unusable' }
+        })
         const first = (answers[0] as unknown[])[1]
         expect(first).toEqual([404, same])
         expect(answers).toEqual(cases.map(([name]) => [name, first, first]))
@@ -369,6 +385,11 @@ describe('an invitation', () => {
             const [status, said] = await refusal(await ask(stranger, link))
 
             expect([status, said.code]).toEqual([403, 'invitation.other_address'])
+            expect(said.words).toEqual({
+                id: 'invitation.other_address',
+                params: { email: 'stranger@acme.test' }
+            })
+            expect(untold(said)).toEqual([])
             expect(said.detail).toContain('stranger@acme.test')
             for (const theirs of ['Acme', 'meant@acme.test', owner.name, owner.orgId]) {
                 expect(JSON.stringify(said)).not.toContain(theirs)
@@ -384,9 +405,11 @@ describe('an invitation', () => {
 
         for (const ask of [view, accept]) {
             expect(await codeOf(await ask(nobody, link))).toEqual([401, 'auth.unauthenticated'])
+            expect(await named(await ask(nobody, link))).toBe('auth.unauthenticated.invitation')
         }
         const who = await signIn('later@acme.test')
         const bare = await who.b.fetch(`${API}/invitations/${link.id}/accept`, json({}))
+        expect(await named(bare.clone())).toBe('validation.failed.invitation_token')
         expect(await codeOf(bare)).toEqual([422, 'validation.failed'])
     })
 
@@ -412,10 +435,13 @@ describe('an invitation', () => {
             'invitation.already_member',
             owner.orgId
         ])
-        expect(await codeOf(await invite(owner, 'both@acme.test'))).toEqual([
-            409,
-            'invitation.already_member'
+        expect([said.words, untold(said)]).toEqual([
+            { id: 'invitation.already_member.you', params: { organization: 'Acme' } },
+            []
         ])
+        const person = await invite(owner, 'both@acme.test')
+        expect(await named(person.clone())).toBe('invitation.already_member.person')
+        expect(await codeOf(person)).toEqual([409, 'invitation.already_member'])
         // Closed, and nobody joined by it.
         expect(await listed(owner)).toEqual([])
         expect(events.map(({ type }) => type)).toEqual(['org.member.invited'])
@@ -432,6 +458,7 @@ describe('an invitation', () => {
             await invite(member, 'two@acme.test'),
             await withdraw(member, link)
         ]) {
+            expect(await named(response.clone())).toBe('auth.forbidden.invite')
             expect(await codeOf(response)).toEqual([403, 'auth.forbidden'])
         }
         prove(admin)
@@ -442,11 +469,17 @@ describe('an invitation', () => {
             'Only an owner can invite an owner',
             undefined
         ])
+        expect(said.words).toEqual({ id: 'auth.forbidden.invite_owner' })
+        expect(await named(await invite(owner, 'nobody', 'member'))).toBe('validation.failed.invitation')
+        const huge = await invite(owner, `${'a'.repeat(5_000)}@acme.test`)
+        expect(await named(huge)).toBe('request.too_large.invitation')
+        expect(await named(await invite(owner, 'one@acme.test'))).toBe('invitation.already_invited')
         expect(await codeOf(await invite(owner, 'one@acme.test'))).toEqual([
             409,
             'invitation.already_invited'
         ])
         const elsewhere = await founder('other')
+        expect(await named(await withdraw(elsewhere, link))).toBe('not_found.invitation')
         expect(await codeOf(await withdraw(elsewhere, link))).toEqual([404, 'not_found'])
         expect(await listed(elsewhere)).toEqual([])
         const nobody = { ...owner, b: browser() }
@@ -521,6 +554,7 @@ describe('an invitation', () => {
 
         for (const role of ['admin', 'owner']) {
             const response = await invite(owner, `${role}@acme.test`, role)
+            expect(await named(response.clone())).toBe('auth.passkey_required.invite')
             expect(await codeOf(response)).toEqual([403, 'auth.passkey_required'])
         }
         expect((await invite(owner, 'plain@acme.test')).status).toBe(201)
@@ -528,6 +562,34 @@ describe('an invitation', () => {
         for (const role of ['admin', 'owner']) {
             expect((await invite(owner, `${role}@acme.test`, role)).status).toBe(201)
         }
+    })
+
+    it('names an invitation in the refusal of a server that takes no passkey', async () => {
+        app = build(undefined, clock, { stepUpLacks: async () => ({ unavailable: 'no address is set' }) })
+        const owner = await founder()
+
+        const response = await invite(owner, 'boss@acme.test', 'admin')
+
+        expect(await named(response.clone())).toBe('auth.passkey_unavailable.invite')
+        expect(await codeOf(response)).toEqual([403, 'auth.passkey_unavailable'])
+    })
+
+    it.each([
+        [
+            'YOU_ARE_NOT_ALLOWED_TO_INVITE_USERS_TO_THIS_ORGANIZATION',
+            'Not allowed',
+            { id: 'invitation.refused.not_allowed' }
+        ],
+        ['SOMETHING_ELSE', '', { id: 'invitation.refused.again' }],
+        [
+            'SOMETHING_ELSE',
+            'The library says no.',
+            { id: 'invitation.refused.library', params: { why: 'The library says no.' } }
+        ]
+    ])('names the refusal the sign-in library answers %s "%s" with', (code, message, words) => {
+        const refused = otherRefusal(code, message)
+
+        expect([refused.title, refused.words, untold(refused)]).toEqual(['Not invited', words, []])
     })
 
     it('asks for the passkey again where the proof ran out between the two checks of it', async () => {
@@ -560,7 +622,9 @@ describe('an invitation', () => {
         const first = await invited(owner, 'a@acme.test')
         await invited(owner, 'b@acme.test')
 
-        expect(await codeOf(await invite(owner, 'c@acme.test'))).toEqual([409, 'invitation.limit'])
+        const full = await invite(owner, 'c@acme.test')
+        expect(await named(full.clone())).toBe('invitation.limit')
+        expect(await codeOf(full)).toEqual([409, 'invitation.limit'])
         sql('update auth_invitation set expires_at = ? where id = ?', START.toISOString(), first.id)
 
         expect((await invite(owner, 'c@acme.test')).status).toBe(201)
@@ -575,6 +639,7 @@ describe('an invitation', () => {
 
         const who = await signIn('third@acme.test')
 
+        expect(await named(await accept(who, link))).toBe('invitation.organization_full')
         expect(await codeOf(await accept(who, link))).toEqual([409, 'invitation.organization_full'])
         expect(await listed(owner)).toEqual([expect.objectContaining({ email: 'third@acme.test' })])
     })
@@ -587,6 +652,7 @@ describe('an invitation', () => {
 
         for (let tries = 0; tries < 10; tries += 1) expect((await guess(one)).status).toBe(404)
         const eleventh = await guess(one.toUpperCase())
+        expect(await named(eleventh.clone())).toBe('rate_limited.invitation_link')
         expect([eleventh.headers.get('retry-after'), ...(await codeOf(eleventh))]).toEqual([
             '60',
             429,

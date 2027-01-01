@@ -13,6 +13,7 @@ import {
     type PendingInvitation
 } from '@grantgate/auth'
 import type { Clock } from '@grantgate/core'
+import { said } from '@grantgate/words'
 import { type Context, Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { z } from 'zod'
@@ -23,7 +24,7 @@ import { emailAddress } from './email-address.ts'
 import { passHeaders } from './headers.ts'
 import type { InvitationTokens } from './invitation-token.ts'
 import * as api from './invitations.docs.ts'
-import { forbidden, notSignedIn, type OrgAuth, orgAccess, stepUpRefusal } from './org-access.ts'
+import { forbidden, notSignedIn, type OrgAuth, orgAccess, stepUpRefusal, wordedStepUp } from './org-access.ts'
 import { type Problem, problem } from './problem.ts'
 import { rateLimit } from './rate-limit.ts'
 
@@ -60,8 +61,10 @@ const smallBody = bodyLimit({
         problem(c, {
             status: 413,
             code: 'request.too_large',
-            title: 'Body too large',
-            detail: 'An invitation request may be at most 4 KB.'
+            ...said('request.too_large.invitation', {
+                title: 'Body too large',
+                detail: 'An invitation request may be at most 4 KB.'
+            })
         })
 })
 
@@ -75,22 +78,47 @@ const view = ({ id, email, role, expiresAt, createdAt, inviterName, usable }: Pe
     createdAt: createdAt.toISOString()
 })
 
-const REFUSED: Record<string, Pick<Problem, 'code' | 'title' | 'detail'>> = {
+const REFUSED: Record<string, Pick<Problem, 'code' | 'title' | 'detail' | 'words'>> = {
     USER_IS_ALREADY_A_MEMBER_OF_THIS_ORGANIZATION: {
         code: 'invitation.already_member',
-        title: 'Already a member',
-        detail: 'This person is a member of the organization already.'
+        ...said('invitation.already_member.person', {
+            title: 'Already a member',
+            detail: 'This person is a member of the organization already.'
+        })
     },
     USER_IS_ALREADY_INVITED_TO_THIS_ORGANIZATION: {
         code: 'invitation.already_invited',
-        title: 'Already invited',
-        detail: 'This address has an open invitation. Withdraw it, then invite again for a new link.'
+        ...said('invitation.already_invited', {
+            title: 'Already invited',
+            detail: 'This address has an open invitation. Withdraw it, then invite again for a new link.'
+        })
     },
     INVITATION_LIMIT_REACHED: {
         code: 'invitation.limit',
-        title: 'Too many open invitations',
-        detail: 'The organization has as many open invitations as it may. Withdraw some, then invite again.'
+        ...said('invitation.limit', {
+            title: 'Too many open invitations',
+            detail: 'The organization has as many open invitations as it may. Withdraw some, then invite again.'
+        })
     }
+}
+
+const NOT_INVITED = 'Not invited'
+
+/** A refusal the sign-in library words itself: its sentence is quoted, and one it leaves out is Grant's. */
+export function otherRefusal(code: string, message: string) {
+    if (code === 'YOU_ARE_NOT_ALLOWED_TO_INVITE_USERS_TO_THIS_ORGANIZATION') {
+        return said('invitation.refused.not_allowed', { title: NOT_INVITED, detail: message })
+    }
+    if (!message) {
+        const detail = 'Reload the page, then send the invitation again.'
+        return said('invitation.refused.again', { title: NOT_INVITED, detail })
+    }
+
+    return said('invitation.refused.library', {
+        params: { why: message },
+        title: NOT_INVITED,
+        detail: message
+    })
 }
 
 export function orgInvitationRoutes(options: InvitationRouteOptions): Hono {
@@ -102,8 +130,11 @@ export function orgInvitationRoutes(options: InvitationRouteOptions): Hono {
         const allowed = await orgAccess(c, auth)
         if (!allowed.ok || allowed.access.permissions.has('org.manage')) return allowed
 
-        const detail = 'Only owners and admins of the organization can invite people to it.'
-        return { ok: false as const, response: forbidden(c, 'org.manage', detail) }
+        const { detail, words } = said('auth.forbidden.invite', {
+            title: 'Needs org.manage',
+            detail: 'Only owners and admins of the organization can invite people to it.'
+        })
+        return { ok: false as const, response: forbidden(c, 'org.manage', detail, words) }
     }
 
     app.get('/', describe(api.list))
@@ -127,8 +158,10 @@ export function orgInvitationRoutes(options: InvitationRouteOptions): Hono {
             return problem(c, {
                 status: 422,
                 code: 'validation.failed',
-                title: 'Invalid invitation',
-                detail: 'Send {"email": "…", "role": "owner", "admin" or "member"}.',
+                ...said('validation.failed.invitation', {
+                    title: 'Invalid invitation',
+                    detail: 'Send {"email": "…", "role": "owner", "admin" or "member"}.'
+                }),
                 errors: body.issues
             })
         }
@@ -140,15 +173,18 @@ export function orgInvitationRoutes(options: InvitationRouteOptions): Hono {
             return problem(c, {
                 status: 403,
                 code: 'auth.forbidden',
-                title: 'Only an owner can invite an owner',
-                detail: 'Ask an owner of the organization to send this invitation.'
+                ...said('auth.forbidden.invite_owner', {
+                    title: 'Only an owner can invite an owner',
+                    detail: 'Ask an owner of the organization to send this invitation.'
+                })
             })
         }
         // 12 §6.1, ahead of the sign-in library's own check of it, to be answered as other routes answer.
         const unproved = async () => {
-            const what = 'Inviting an owner or admin'
+            const [what, then] = ['Inviting an owner or admin', 'send the request again']
+            const refusal = await stepUpRefusal(auth, session.user.id, what, then, true, 'invite')
 
-            return problem(c, await stepUpRefusal(auth, session.user.id, what, 'send the request again'))
+            return problem(c, wordedStepUp(refusal, 'invite'))
         }
         if (role !== 'member' && !isFresh(session, clock.now())) return unproved()
 
@@ -158,7 +194,6 @@ export function orgInvitationRoutes(options: InvitationRouteOptions): Hono {
         if ('refused' in made) {
             const { status, code, message } = made.refused
             const known = REFUSED[code]
-            const detail = message || 'Reload the page, then send the invitation again.'
 
             if (known) return problem(c, { status: 409, ...known })
             // The proof ran out since it was checked here.
@@ -166,7 +201,7 @@ export function orgInvitationRoutes(options: InvitationRouteOptions): Hono {
             // Signed out since the request was checked.
             if (status === 401) return notSignedIn(c)
 
-            return problem(c, { status: 403, code: 'invitation.refused', title: 'Not invited', detail })
+            return problem(c, { status: 403, code: 'invitation.refused', ...otherRefusal(code, message) })
         }
 
         const actor = `user:${session.user.id}`
@@ -199,8 +234,10 @@ export function orgInvitationRoutes(options: InvitationRouteOptions): Hono {
             return problem(c, {
                 status: 404,
                 code: 'not_found',
-                title: 'No open invitation',
-                detail: 'This organization has no open invitation with that id: it may have been taken, withdrawn or expired.'
+                ...said('not_found.invitation', {
+                    title: 'No open invitation',
+                    detail: 'This organization has no open invitation with that id: it may have been taken, withdrawn or expired.'
+                })
             })
         }
         const actor = `user:${session.user.id}`
@@ -231,8 +268,10 @@ export function invitationRoutes(options: InvitationRouteOptions): Hono {
             {
                 status: 429,
                 code: 'rate_limited',
-                title: 'Too many requests',
-                detail: 'Wait a minute, then try again.'
+                ...said('rate_limited.invitation_link', {
+                    title: 'Too many requests',
+                    detail: 'Wait a minute, then try again.'
+                })
             },
             { 'retry-after': '60' }
         )
@@ -240,30 +279,40 @@ export function invitationRoutes(options: InvitationRouteOptions): Hono {
         problem(c, {
             status: 401,
             code: 'auth.unauthenticated',
-            title: 'Not signed in',
-            detail: 'Sign in to open the invitation.'
+            ...said('auth.unauthenticated.invitation', {
+                title: 'Not signed in',
+                detail: 'Sign in to open the invitation.'
+            })
         })
     // One answer for every reason a link offers nothing, so that it tells nothing apart.
     const unusable = (c: Context) =>
         problem(c, {
             status: 404,
             code: 'invitation.unusable',
-            title: 'This invitation link does not work',
-            detail: 'It may be incomplete, more than 7 days old, used or withdrawn. Ask whoever invited you for a new one.'
+            ...said('invitation.unusable', {
+                title: 'This invitation link does not work',
+                detail: 'It may be incomplete, more than 7 days old, used or withdrawn. Ask whoever invited you for a new one.'
+            })
         })
     const otherAddress = (c: Context, email: string) =>
         problem(c, {
             status: 403,
             code: 'invitation.other_address',
-            title: 'Sent to another address',
-            detail: `This invitation was sent to another address than ${email}. Sign out, then sign in with the address that was invited.`
+            ...said('invitation.other_address', {
+                params: { email },
+                title: 'Sent to another address',
+                detail: `This invitation was sent to another address than ${email}. Sign out, then sign in with the address that was invited.`
+            })
         })
     const alreadyMember = (c: Context, found: FoundInvitation) =>
         problem(c, {
             status: 409,
             code: 'invitation.already_member',
-            title: 'Already a member',
-            detail: `You are a member of ${found.organizationName} already.`,
+            ...said('invitation.already_member.you', {
+                params: { organization: found.organizationName },
+                title: 'Already a member',
+                detail: `You are a member of ${found.organizationName} already.`
+            }),
             organizationId: found.organizationId
         })
 
@@ -288,8 +337,10 @@ export function invitationRoutes(options: InvitationRouteOptions): Hono {
                 problem(c, {
                     status: 422,
                     code: 'validation.failed',
-                    title: 'Invalid request',
-                    detail: 'Send {"token": "…"} with the token of the invitation link.',
+                    ...said('validation.failed.invitation_token', {
+                        title: 'Invalid request',
+                        detail: 'Send {"token": "…"} with the token of the invitation link.'
+                    }),
                     errors: body.issues
                 })
             )
@@ -356,8 +407,10 @@ export function invitationRoutes(options: InvitationRouteOptions): Hono {
             return problem(c, {
                 status: 409,
                 code: 'invitation.organization_full',
-                title: 'No room for another member',
-                detail: 'The organization takes no more members. Tell whoever invited you.'
+                ...said('invitation.organization_full', {
+                    title: 'No room for another member',
+                    detail: 'The organization takes no more members. Tell whoever invited you.'
+                })
             })
         }
         passHeaders(c, taken.headers)
