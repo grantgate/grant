@@ -32,8 +32,7 @@ export const notSignedIn = (c: Context) =>
     problem(c, {
         status: 401,
         code: 'auth.unauthenticated',
-        title: 'Not signed in',
-        detail: 'Sign in to continue.'
+        ...said('auth.unauthenticated.continue', { title: 'Not signed in', detail: 'Sign in to continue.' })
     })
 
 /** The answer to a request made for someone who is no longer the one signed in. */
@@ -41,8 +40,10 @@ export const sessionChanged = (c: Context) =>
     problem(c, {
         status: 409,
         code: SESSION_CHANGED.code,
-        title: SESSION_CHANGED.title,
-        detail: SESSION_CHANGED.message
+        ...said('auth.session_changed.change', {
+            title: SESSION_CHANGED.title,
+            detail: SESSION_CHANGED.message
+        })
     })
 
 /**
@@ -67,8 +68,10 @@ export function workingOrganization(active: string | null, organizations: readon
  */
 export const ORGANIZATION_HEADER = 'x-grant-organization'
 
-const noOrganization = (c: Context, detail: string) =>
-    problem(c, { status: 403, code: 'auth.no_organization', title: 'No organization to work in', detail })
+const NOWHERE = 'No organization to work in'
+
+const noOrganization = (c: Context, answer: { title: string; detail: string; words: Words }) =>
+    problem(c, { status: 403, code: 'auth.no_organization', ...answer })
 
 /**
  * What a member of the organization may do there, or null for anyone else. The one answer to whether someone
@@ -84,7 +87,10 @@ export async function memberAccess(auth: Pick<OrgAuth, 'memberRole'>, userId: st
 export const removedMeanwhile = (c: Context) =>
     noOrganization(
         c,
-        'You are no longer a member of this organization. Choose another one on the Organizations page, or ask to be invited again.'
+        said('auth.no_organization.removed', {
+            title: NOWHERE,
+            detail: 'You are no longer a member of this organization. Choose another one on the Organizations page, or ask to be invited again.'
+        })
     )
 
 /** The caller's access, or the response that refuses them. */
@@ -120,9 +126,11 @@ export async function orgAccess(
             response: problem(c, {
                 status: 409,
                 code: 'auth.organization_changed',
-                title: 'Working in another organization',
-                detail: 'This session no longer works in the organization the request was made for.',
-                hint: 'Choose that organization on the Organizations page again, or open the page anew.',
+                ...said('auth.organization_changed.session', {
+                    title: 'Working in another organization',
+                    detail: 'This session no longer works in the organization the request was made for.',
+                    hint: 'Choose that organization on the Organizations page again, or open the page anew.'
+                }),
                 organizationId: orgId
             })
         }
@@ -134,10 +142,19 @@ export async function orgAccess(
             response: noOrganization(
                 c,
                 organizations.length === 0
-                    ? 'You are not in an organization yet. Ask an admin of your organization to invite you.'
+                    ? said('auth.no_organization.none', {
+                          title: NOWHERE,
+                          detail: 'You are not in an organization yet. Ask an admin of your organization to invite you.'
+                      })
                     : active
-                      ? 'You are no longer a member of the organization you chose. Choose another one on the home page.'
-                      : 'You belong to several organizations: choose one on the home page first.'
+                      ? said('auth.no_organization.chosen', {
+                            title: NOWHERE,
+                            detail: 'You are no longer a member of the organization you chose. Choose another one on the home page.'
+                        })
+                      : said('auth.no_organization.several', {
+                            title: NOWHERE,
+                            detail: 'You belong to several organizations: choose one on the home page first.'
+                        })
             )
         }
     }

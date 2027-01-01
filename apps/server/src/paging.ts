@@ -3,6 +3,7 @@
 // before. A cursor is the position of the last item, as JSON in base64url; one Grant did not make is refused
 // with 422 rather than reaching the database.
 
+import { said } from '@grantgate/words'
 import type { Context } from 'hono'
 import { problem } from './problem.ts'
 import { UNSTORABLE } from './unstorable.ts'
@@ -74,11 +75,29 @@ export function readPage<T>(
     const badLimit = !Number.isInteger(limit) || limit < 1 || limit > MAX_LIMIT
 
     if (badLimit || after === null) {
+        const max = { max: MAX_LIMIT }
         const errors = [
             ...(after === null
-                ? [{ pointer: '/cursor', code: 'invalid', message: 'Not a cursor Grant gave.' }]
+                ? [
+                      {
+                          pointer: '/cursor',
+                          code: 'invalid',
+                          ...said('validation.page_cursor', { message: 'Not a cursor Grant gave.' })
+                      }
+                  ]
                 : []),
-            ...(badLimit ? [{ pointer: '/limit', code: 'invalid', message: `From 1 to ${MAX_LIMIT}.` }] : [])
+            ...(badLimit
+                ? [
+                      {
+                          pointer: '/limit',
+                          code: 'invalid',
+                          ...said('validation.page_limit', {
+                              params: max,
+                              message: `From 1 to ${MAX_LIMIT}.`
+                          })
+                      }
+                  ]
+                : [])
         ]
 
         return {
@@ -87,8 +106,11 @@ export function readPage<T>(
             response: problem(c, {
                 status: 422,
                 code: 'validation.failed',
-                title: 'Invalid page',
-                detail: `Send limit as a whole number from 1 to ${MAX_LIMIT}, and cursor as the nextCursor of the previous page.`,
+                ...said('validation.failed.page', {
+                    params: max,
+                    title: 'Invalid page',
+                    detail: `Send limit as a whole number from 1 to ${MAX_LIMIT}, and cursor as the nextCursor of the previous page.`
+                }),
                 errors
             })
         }

@@ -3,6 +3,7 @@
 
 import type { Auth } from '@grantgate/auth'
 import { actsForAnother, type Permission, permissionsOfOrgRole } from '@grantgate/auth'
+import { said } from '@grantgate/words'
 import { Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { z } from 'zod'
@@ -10,7 +11,7 @@ import { describe } from './api-docs.ts'
 import { readBody } from './body.ts'
 import { passHeaders } from './headers.ts'
 import * as api from './me.docs.ts'
-import { sessionChanged, workingOrganization } from './org-access.ts'
+import { notSignedIn, sessionChanged, workingOrganization } from './org-access.ts'
 import { problem } from './problem.ts'
 
 const activeBody = z.strictObject({ organizationId: z.string().max(100) })
@@ -39,12 +40,7 @@ export function meRoutes(
             passHeaders(c, headers)
 
             if (!session) {
-                return problem(c, {
-                    status: 401,
-                    code: 'auth.unauthenticated',
-                    title: 'Not signed in',
-                    detail: 'Sign in to continue.'
-                })
+                return notSignedIn(c)
             }
 
             // Another tab may have signed someone else in: the choice is not theirs.
@@ -69,20 +65,17 @@ export function meRoutes(
                 return problem(c, {
                     status: 404,
                     code: 'not_found',
-                    title: 'Organization not found',
-                    detail: 'You are not a member of that organization.'
+                    ...said('not_found.organization', {
+                        title: 'Organization not found',
+                        detail: 'You are not a member of that organization.'
+                    })
                 })
             }
 
             const changed = await auth.setActiveOrganization(c.req.raw.headers, organizationId)
 
             if (!changed) {
-                return problem(c, {
-                    status: 401,
-                    code: 'auth.unauthenticated',
-                    title: 'Not signed in',
-                    detail: 'Sign in to continue.'
-                })
+                return notSignedIn(c)
             }
 
             passHeaders(c, changed)
@@ -99,12 +92,7 @@ export function meRoutes(
 
         // No session, or it ended since it was read (signed out in another tab).
         if (!session || !organizations) {
-            return problem(c, {
-                status: 401,
-                code: 'auth.unauthenticated',
-                title: 'Not signed in',
-                detail: 'Sign in to continue.'
-            })
+            return notSignedIn(c)
         }
 
         const { user } = session

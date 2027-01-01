@@ -12,6 +12,7 @@ import type {
     SetupPorts
 } from '@grantgate/core'
 import type { ConfigStore, ConnectionStore, RunReadStore } from '@grantgate/db'
+import { said } from '@grantgate/words'
 import { Hono } from 'hono'
 import type { z } from 'zod'
 import { snippetRoutes } from './action-snippet.ts'
@@ -256,8 +257,11 @@ export function createApp(options: AppOptions): Hono {
             return problem(c, {
                 status: 403,
                 code: 'auth.forbidden',
-                title: 'Cross-site request refused',
-                detail: `Requests signed in with a session must come from ${origin}.`
+                ...said('auth.forbidden.cross_site', {
+                    params: { origin },
+                    title: 'Cross-site request refused',
+                    detail: `Requests signed in with a session must come from ${origin}.`
+                })
             })
         }
 
