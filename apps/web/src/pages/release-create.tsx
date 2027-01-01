@@ -3,6 +3,7 @@
 // sends it once. What became of it is said on the release's page.
 
 import { Button, ErrorIcon, WarnIcon } from '@grantgate/ui'
+import type { Words } from '@grantgate/words'
 import { useQueryClient } from '@tanstack/react-query'
 import { Link, useNavigate, useParams } from '@tanstack/react-router'
 import { type FormEvent, type ReactNode, useEffect, useRef, useState } from 'react'
@@ -11,6 +12,7 @@ import { ApiError, apiFor, type NewRelease } from '../api.ts'
 import { errorLang, errorWord } from '../error-text.ts'
 import { OrgGate, type PinnedOrganization, useAskAgainWhenRefused } from '../org-gate.tsx'
 import { AccessNote } from '../project-access-note.tsx'
+import { IssueMessage, kept } from '../said.tsx'
 import { ErrorNote, useShown } from '../ui.tsx'
 import {
     type Blocked,
@@ -136,12 +138,14 @@ function refusedFields(error: unknown, type: FormType): Record<string, FieldMist
     if (!(error instanceof ApiError)) return {}
 
     const { issues = [], missing = [] } = (error.body.details ?? {}) as {
-        issues?: Array<{ field: string; message: string }>
+        issues?: Array<{ field: string; message: string; words?: Words }>
         missing?: string[]
     }
 
     if (error.code === 'release.invalid_fields') {
-        return Object.fromEntries(issues.map(({ field, message }) => [field, { key: 'text', text: message }]))
+        return Object.fromEntries(
+            issues.map(({ field, message, words }) => [field, { key: 'text', text: message, words }])
+        )
     }
 
     if (error.code !== 'release.missing_fields') return {}
@@ -427,6 +431,8 @@ function Refusal({ error, slug }: { error: unknown; slug: string }) {
     const listed = (Array.isArray(error.body.errors) ? error.body.errors : []) as Array<{
         pointer: string
         message: string
+        code?: string
+        words?: Words
     }>
     // Where the server's hint is for a request written by hand, this page says what it offers instead.
     const inBrowser: Record<string, string> = {
@@ -440,9 +446,10 @@ function Refusal({ error, slug }: { error: unknown; slug: string }) {
         <ErrorNote error={said}>
             {listed.length > 0 && (
                 <ul className="list-disc pl-6">
-                    {listed.map(({ pointer, message }) => (
-                        <li key={`${pointer} ${message}`}>
-                            {pointer.slice(1) || t('releases.theRequest')}: {message}
+                    {listed.map((issue) => (
+                        <li key={`${issue.pointer} ${issue.message}`}>
+                            {issue.pointer.slice(1) || t('releases.theRequest')}:{' '}
+                            <IssueMessage issue={issue} />
                         </li>
                     ))}
                 </ul>
@@ -521,7 +528,9 @@ function Control({
                 <p id={`${id}-mistake`} className="fault">
                     <ErrorIcon />
                     <span>
-                        {mistake.key === 'text' ? mistake.text : t(mistake.key, { label: mistake.label })}
+                        {mistake.key === 'text'
+                            ? kept(mistake.words, 'message', mistake.text)
+                            : t(mistake.key, { label: mistake.label })}
                     </span>
                 </p>
             )}

@@ -18,6 +18,7 @@ import {
 } from '@grantgate/config-model'
 import { uuidv7Generator } from '@grantgate/core'
 import { openSqlite, type Store } from '@grantgate/db'
+import { untold } from '@grantgate/words/testing'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { type AuditEvent, createAuditRecorder } from './audit-record.ts'
 import { seatMember } from './auth.fixtures.ts'
@@ -340,7 +341,8 @@ describe('POST /api/v1/projects/{project}/releases', () => {
         expect(await refused.json()).toMatchObject({
             code: 'project.archived',
             detail: 'Project web is archived, so it takes no new releases.',
-            hint: expect.stringContaining('{"archived": false}')
+            hint: expect.stringContaining('{"archived": false}'),
+            words: { id: 'project.archived.releases', params: { slug: 'web', next: 'announce' } }
         })
         expect(await store.findRelease({ orgId: org }, project, 'web', 'v1.2.3')).toBeUndefined()
 
@@ -681,10 +683,13 @@ describe('POST /api/v1/projects/{project}/releases', () => {
         const newer = await announce(token, { tag: 'v5.0.1' }, 'web', at(99, 99))
 
         expect(newer.status).toBe(409)
-        expect(await newer.json()).toMatchObject({
+        const unreadable = (await newer.json()) as Record<string, string>
+        expect(unreadable).toMatchObject({
             code: 'config.unreadable',
-            detail: expect.stringContaining('newer than this server supports')
+            detail: expect.stringContaining('newer than this server supports'),
+            words: { id: 'config.unreadable.published', params: { project: 'web' } }
         })
+        expect(untold(unreadable)).toEqual([])
     })
 
     it('takes an announce from the grant CLI, end to end', async () => {

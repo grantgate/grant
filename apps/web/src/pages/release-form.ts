@@ -3,6 +3,7 @@
 // whether this person can send it at all.
 
 import { takesSent } from '@grantgate/config-model'
+import type { Words } from '@grantgate/words'
 import { useQuery } from '@tanstack/react-query'
 import type { CreatedRelease, PublishedConfig } from '../api.ts'
 import type { PinnedOrganization } from '../org-gate.tsx'
@@ -105,7 +106,7 @@ export type FieldMistake =
               | 'releases.fieldRequired'
           label: string
       }
-    | { key: 'text'; text: string }
+    | { key: 'text'; text: string; words?: Words | undefined }
 
 /**
  * The fields as they are sent, from what was typed by key: one left empty is not sent, so that the server

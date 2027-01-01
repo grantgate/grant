@@ -5,6 +5,7 @@
 
 import { type AnnouncePorts, announceRelease } from '@grantgate/core'
 import type { ConfigStore, ProjectRow } from '@grantgate/db'
+import { said } from '@grantgate/words'
 import type { Context, MiddlewareHandler } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { z } from 'zod'
@@ -39,23 +40,61 @@ export interface ReleaseByHandOptions {
     onEvent?: (event: ReleaseEvent) => void
 }
 
+/** How long the two may be that the form does not cap: past it the schema's sentence is named, as below. */
+const MAX_TYPED: Readonly<Record<string, number>> = { '/commit': 100, '/url': 2000 }
+
 /** The announce's keys a person has a say in. A build's status, attempt, authors and changes are CI's. */
 const createBody = z.strictObject({
     tag: z.string(),
     type: z.string().max(100).optional(),
-    commit: z.string().max(100).optional(),
+    commit: z
+        .string()
+        .max(MAX_TYPED['/commit'] as number)
+        .optional(),
     ref: z.string().optional(),
-    url: z.string().max(2000).optional(),
+    url: z
+        .string()
+        .max(MAX_TYPED['/url'] as number)
+        .optional(),
     fields: z
         .record(z.string(), z.unknown())
         .optional()
         .describe('Each field of the release type by its key, wherever CI would put it in an announcement.')
 })
 
+/** What the schema says of a text past its length, with what names it: a person can paste one that long. */
+const tooLong = (issue: { pointer: string; code: string; message: string }) => {
+    const max = MAX_TYPED[issue.pointer]
+
+    return issue.code === 'too_big' && max !== undefined
+        ? { ...issue, ...said('release.body_too_long', { params: { max }, message: issue.message }) }
+        : issue
+}
+
 interface Creator {
     orgId: string
     userId: string
     project: ProjectRow
+}
+
+/** The limit in the words of its length: "a minute" says no number. */
+function tooMany({ max, windowMs }: Pick<RateLimit, 'max' | 'windowMs'>) {
+    const title = 'Too many releases'
+    const window = windowText(windowMs)
+    const detail = `You sent more than ${max} releases in ${window}. Wait ${window}, then try again.`
+    const minutes = windowMs / 60_000
+
+    if (minutes === 1) {
+        return said('rate_limited.releases.minute', { params: { max }, title, detail })
+    }
+
+    return Number.isInteger(minutes)
+        ? said('rate_limited.releases.minutes', { params: { max, minutes }, title, detail })
+        : said('rate_limited.releases.seconds', {
+              params: { max, seconds: Math.ceil(windowMs / 1000) },
+              title,
+              detail
+          })
 }
 
 export function releaseByHand(options: ReleaseByHandOptions): ReleaseByHand {
@@ -68,8 +107,11 @@ export function releaseByHand(options: ReleaseByHandOptions): ReleaseByHand {
             problem(c, {
                 status: 413,
                 code: 'request.too_large',
-                title: 'Body too large',
-                detail: `A release can be sent as at most ${ANNOUNCE_BODY_LIMIT / 1024} KB.`
+                ...said('request.too_large.release', {
+                    params: { kb: ANNOUNCE_BODY_LIMIT / 1024 },
+                    title: 'Body too large',
+                    detail: `A release can be sent as at most ${ANNOUNCE_BODY_LIMIT / 1024} KB.`
+                })
             })
     })
 
@@ -80,9 +122,11 @@ export function releaseByHand(options: ReleaseByHandOptions): ReleaseByHand {
             return problem(c, {
                 status: 422,
                 code: 'validation.failed',
-                title: 'The release is not valid',
-                detail: 'Fix the fields listed in errors and create the release again.',
-                errors: body.issues
+                ...said('validation.failed.release', {
+                    title: 'The release is not valid',
+                    detail: 'Fix the fields listed in errors and create the release again.'
+                }),
+                errors: body.issues.map(tooLong)
             })
         }
 
@@ -110,7 +154,8 @@ export function releaseByHand(options: ReleaseByHandOptions): ReleaseByHand {
             actor: `user:${userId}`
         })
 
-        const answer = answered(c, result, 'Release not created')
+        const refused = 'Release not created'
+        const answer = answered(c, result, refused, said('release.not_created', { title: refused }).words)
         if (result.ok) {
             const event = releaseAuditEvent(c, options.clientIp, result, `user:${userId}`, 'manual')
             if (event) options.onEvent?.(event)
@@ -142,12 +187,7 @@ export function releaseByHand(options: ReleaseByHandOptions): ReleaseByHand {
         if (!limit.take(userId)) {
             return problem(
                 c,
-                {
-                    status: 429,
-                    code: 'rate_limited',
-                    title: 'Too many releases',
-                    detail: `You sent more than ${limit.max} releases in ${windowText(limit.windowMs)}. Wait ${windowText(limit.windowMs)}, then try again.`
-                },
+                { status: 429, code: 'rate_limited', ...tooMany(limit) },
                 { 'retry-after': String(Math.ceil(limit.windowMs / 1000)) }
             )
         }
@@ -160,19 +200,24 @@ export function releaseByHand(options: ReleaseByHandOptions): ReleaseByHand {
             return problem(c, {
                 status: 404,
                 code: 'not_found',
-                title: 'Project not found',
-                detail: `There is no project ${ref} in this organization.`
+                ...said('not_found.config_project', {
+                    params: { ref },
+                    title: 'Project not found',
+                    detail: `There is no project ${ref} in this organization.`
+                })
             })
         }
 
         const access = await inProject(allowed.access, options.roles, project.id, releases.clock.now())
 
         if (!access.permissions.has('release.create')) {
-            return forbidden(
-                c,
-                'release.create',
-                `Your roles in this organization and in project ${project.slug} cannot create releases. Ask a project admin for the deployer role.`
-            )
+            const refused = said('auth.forbidden.create_release', {
+                params: { project: project.slug },
+                title: 'Needs release.create',
+                detail: `Your roles in this organization and in project ${project.slug} cannot create releases. Ask a project admin for the deployer role.`
+            })
+
+            return forbidden(c, 'release.create', refused.detail, refused.words)
         }
 
         let response: Response | undefined

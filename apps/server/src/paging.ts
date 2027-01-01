@@ -3,7 +3,7 @@
 // before. A cursor is the position of the last item, as JSON in base64url; one Grant did not make is refused
 // with 422 rather than reaching the database.
 
-import { said } from '@grantgate/words'
+import { type Quoted, said, type Words } from '@grantgate/words'
 import type { Context } from 'hono'
 import { problem } from './problem.ts'
 import { UNSTORABLE } from './unstorable.ts'
@@ -117,4 +117,32 @@ export function readPage<T>(
     }
 
     return after === undefined ? { ok: true, limit } : { ok: true, limit, after }
+}
+
+/**
+ * The refusal of a list's filters, each under the name the dashboard gives it and with why, so that a page can
+ * say it in its own language.
+ */
+export function filterRefusal(
+    names: Readonly<Record<string, string>>,
+    errors: ReadonlyArray<{ pointer: string; message: string; words?: Words }>
+) {
+    const heading = said('filter.heading', { title: 'Invalid filter' })
+    const lead = said('filter.change', {
+        detail: `Change ${errors
+            .map(({ pointer, message }) => `${names[pointer]} (${message.replace(/\.$/, '')})`)
+            .join(' and ')}, then list again.`
+    })
+    const each = errors.flatMap(
+        ({ pointer, message, words }): Array<Words | Quoted> => [
+            { id: 'filter.named', params: { filter: pointer.slice(1) } },
+            words ?? { english: message }
+        ]
+    )
+
+    return {
+        title: heading.title,
+        detail: lead.detail,
+        words: { title: [heading.words], detail: [lead.words, ...each] }
+    }
 }

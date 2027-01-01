@@ -16,6 +16,7 @@ import {
 } from '@grantgate/config-model'
 import { uuidv7Generator } from '@grantgate/core'
 import { openSqlite, type Store } from '@grantgate/db'
+import { untold } from '@grantgate/words/testing'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ErrorLog } from './app-error.ts'
 import { type AuditEvent, createAuditRecorder } from './audit-record.ts'
@@ -558,7 +559,12 @@ describe('POST /api/v1/projects/{project}/releases, signed in', () => {
         expect(await response.json()).toMatchObject({
             code: 'release.missing_fields',
             title: 'Release not created',
-            hint: 'Fill in ticket, then create the release again.'
+            hint: 'Fill in ticket, then create the release again.',
+            words: {
+                title: [{ id: 'release.not_created' }],
+                message: [{ id: 'release.missing_fields', params: { fields: ['ticket'] } }],
+                hint: [{ id: 'release.missing_fields_fill', params: { fields: ['ticket'] } }]
+            }
         })
     })
 
@@ -568,7 +574,12 @@ describe('POST /api/v1/projects/{project}/releases, signed in', () => {
         expect(response.status).toBe(422)
         expect(await response.json()).toMatchObject({
             code: 'release.invalid_fields',
-            hint: 'Fix the field values and create the release again.'
+            hint: 'Fix the field values and create the release again.',
+            words: {
+                message: [{ id: 'release.field_invalid.url', params: { label: expect.any(String) } }],
+                hint: [{ id: 'release.invalid_fields_fix', params: { by: 'hand' } }]
+            },
+            details: { issues: [{ words: { id: 'release.field_invalid.url' } }] }
         })
     })
 
@@ -589,7 +600,32 @@ describe('POST /api/v1/projects/{project}/releases, signed in', () => {
         const response = await post(deployer.headers, body)
 
         expect(response.status).toBe(422)
-        expect(await response.json()).toMatchObject({ code: 'validation.failed' })
+        expect(await response.json()).toMatchObject({
+            code: 'validation.failed',
+            words: { id: 'validation.failed.release' }
+        })
+        expect(await releaseOf('web', 'v1.0.0')).toBeUndefined()
+    })
+
+    it('names which of the two texts a person can paste is too long, and how long it may be', async () => {
+        const url = `https://ci.example.com/${'a'.repeat(2000)}`
+        const response = await create({ tag: 'v1.0.0', commit: 'a'.repeat(101), url })
+
+        expect(response.status).toBe(422)
+        expect(((await response.json()) as { errors: unknown[] }).errors).toEqual([
+            {
+                pointer: '/commit',
+                code: 'too_big',
+                message: 'Too big: expected string to have <=100 characters',
+                words: { id: 'release.body_too_long', params: { max: 100 } }
+            },
+            {
+                pointer: '/url',
+                code: 'too_big',
+                message: 'Too big: expected string to have <=2000 characters',
+                words: { id: 'release.body_too_long', params: { max: 2000 } }
+            }
+        ])
         expect(await releaseOf('web', 'v1.0.0')).toBeUndefined()
     })
 
@@ -597,7 +633,12 @@ describe('POST /api/v1/projects/{project}/releases, signed in', () => {
         const response = await create({ tag: 'v1.0.0', fields: { image: 'x'.repeat(600_000) } })
 
         expect(response.status).toBe(413)
-        expect(await response.json()).toMatchObject({ code: 'request.too_large' })
+        const body = (await response.json()) as Record<string, string>
+        expect(body).toMatchObject({
+            code: 'request.too_large',
+            words: { id: 'request.too_large.release' }
+        })
+        expect(untold(body)).toEqual([])
     })
 
     /** A body that says whether the route has asked for it. */
@@ -616,7 +657,12 @@ describe('POST /api/v1/projects/{project}/releases, signed in', () => {
             const response = await post(who.headers, sent.body)
 
             expect(response.status).toBe(403)
-            expect(await response.json()).toMatchObject({ code: 'auth.forbidden' })
+            const body = (await response.json()) as Record<string, string>
+            expect(body).toMatchObject({
+                code: 'auth.forbidden',
+                words: { id: 'auth.forbidden.create_release', params: { project: 'web' } }
+            })
+            expect(untold(body)).toEqual([])
             expect(sent.read).toBe(false)
         }
     })
@@ -630,7 +676,10 @@ describe('POST /api/v1/projects/{project}/releases, signed in', () => {
             const response = await post(person('member').headers, sent.body, ref)
 
             expect(response.status).toBe(404)
-            expect(await response.json()).toMatchObject({ code: 'not_found' })
+            expect(await response.json()).toMatchObject({
+                code: 'not_found',
+                words: { id: 'not_found.config_project', params: { ref } }
+            })
             expect(sent.read).toBe(false)
         }
     })
@@ -692,7 +741,8 @@ describe('POST /api/v1/projects/{project}/releases, signed in', () => {
         expect(response.status).toBe(409)
         expect(await response.json()).toMatchObject({
             code: 'project.archived',
-            hint: 'Restore it with PATCH /api/v1/projects/web and {"archived": false}, then create the release again.'
+            hint: 'Restore it with PATCH /api/v1/projects/web and {"archived": false}, then create the release again.',
+            words: { id: 'project.archived.releases', params: { slug: 'web', next: 'create' } }
         })
         expect(await releaseOf('web', 'v1.0.0')).toBeUndefined()
     })
@@ -702,7 +752,10 @@ describe('POST /api/v1/projects/{project}/releases, signed in', () => {
         const response = await create({ tag: 'v1.0.0' }, deployer, 'new')
 
         expect(response.status).toBe(409)
-        expect(await response.json()).toMatchObject({ code: 'project.not_published' })
+        expect(await response.json()).toMatchObject({
+            code: 'project.not_published',
+            words: { id: 'project.not_published.releases', params: { slug: 'new', next: 'create' } }
+        })
     })
 
     it('limits what one person sends in a minute, and no one else by it', async () => {
@@ -714,6 +767,9 @@ describe('POST /api/v1/projects/{project}/releases, signed in', () => {
 
         expect(response.status).toBe(429)
         expect(response.headers.get('retry-after')).toBe('60')
+        const body = (await response.json()) as Record<string, string>
+        expect(body).toMatchObject({ words: { id: 'rate_limited.releases.minute', params: { max: 120 } } })
+        expect(untold(body)).toEqual([])
         expect((await create({ tag: 'v1.0.0' }, person('owner'))).status).toBe(201)
     })
 })
