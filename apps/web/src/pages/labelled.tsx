@@ -19,7 +19,7 @@ export function Labelled({
 }: {
     label: string
     help?: string
-    error?: string
+    error?: ReactNode
     /** What a check has found at this control. */
     found?: readonly Found[]
     children: (tied: Tied) => ReactNode

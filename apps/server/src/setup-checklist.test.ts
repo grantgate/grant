@@ -362,7 +362,13 @@ describe('the setup checklist of a project', () => {
         const member = person('member')
         await grant(member, ['deployer'])
 
-        expect(await checklist({ by: member })).toMatchObject({ http: 403, body: { code: 'auth.forbidden' } })
+        expect(await checklist({ by: member })).toMatchObject({
+            http: 403,
+            body: {
+                code: 'auth.forbidden',
+                words: { id: 'auth.forbidden.configure_setup', params: { project: 'web' } }
+            }
+        })
         expect((await checklist({ by: null })).http).toBe(401)
         expect((await checklist({ by: person('owner', { org: ids.next() }) })).http).toBe(404)
         expect((await checklist({ project: 'absent' })).http).toBe(404)

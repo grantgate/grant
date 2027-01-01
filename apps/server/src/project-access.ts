@@ -14,6 +14,7 @@ import type {
     ProjectRow,
     RoleBindingRow
 } from '@grantgate/db'
+import { said, type Words } from '@grantgate/words'
 import { type Context, Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { z } from 'zod'
@@ -21,7 +22,15 @@ import { describe } from './api-docs.ts'
 import { readBody } from './body.ts'
 import { type Caller, type ClientIp, callerOf } from './client-ip.ts'
 import { emailAddress, MAX_EMAIL } from './email-address.ts'
-import { forbidden, inProject, type OrgAccess, type OrgAuth, orgAccess, stepUpRefusal } from './org-access.ts'
+import {
+    forbidden,
+    inProject,
+    type OrgAccess,
+    type OrgAuth,
+    orgAccess,
+    stepUpRefusal,
+    wordedStepUp
+} from './org-access.ts'
 import { problem } from './problem.ts'
 import * as api from './project-access.docs.ts'
 import { UNSTORABLE } from './unstorable.ts'
@@ -143,8 +152,11 @@ export function projectAccessRoutes(options: ProjectAccessOptions): Hono {
                 response: problem(c, {
                     status: 404,
                     code: 'not_found',
-                    title: 'Project not found',
-                    detail: `There is no project ${ref} in this organization.`
+                    ...said('not_found.config_project', {
+                        params: { ref },
+                        title: 'Project not found',
+                        detail: `There is no project ${ref} in this organization.`
+                    })
                 })
             }
         }
@@ -152,14 +164,12 @@ export function projectAccessRoutes(options: ProjectAccessOptions): Hono {
         const access = await inProject(allowed.access, store, project.id, clock.now())
 
         if (manage && !access.permissions.has('project.access.manage')) {
-            return {
-                ok: false,
-                response: forbidden(
-                    c,
-                    'project.access.manage',
-                    `Only project admins of ${project.slug} and the organization's owners and admins can see and change who holds roles in it.`
-                )
-            }
+            const { detail, words } = said('auth.forbidden.access', {
+                params: { project: project.slug },
+                title: 'Needs project.access.manage',
+                detail: `Only project admins of ${project.slug} and the organization's owners and admins can see and change who holds roles in it.`
+            })
+            return { ok: false, response: forbidden(c, 'project.access.manage', detail, words) }
         }
 
         return { ok: true, access, project }
@@ -243,23 +253,32 @@ export function projectAccessRoutes(options: ProjectAccessOptions): Hono {
             return found.response
         }
 
-        const refuseEmail = (message: string) =>
+        const refuseEmail = (issue: { message: string; words: Words }) =>
             problem(c, {
                 status: 422,
                 code: 'validation.failed',
-                title: 'Invalid email',
-                detail: 'Send ?email=<address> once, with one email address.',
-                errors: [{ pointer: '/email', code: 'invalid', message }]
+                ...said('validation.failed.email', {
+                    title: 'Invalid email',
+                    detail: 'Send ?email=<address> once, with one email address.'
+                }),
+                errors: [{ pointer: '/email', code: 'invalid', ...issue }]
             })
         const [value, ...more] = c.req.queries('email') ?? []
 
-        if (more.length > 0) return refuseEmail('Given more than once: send it once.')
-        if (value === undefined) return refuseEmail('An email address is required.')
+        if (more.length > 0) {
+            const message = 'Given more than once: send it once.'
+            return refuseEmail(said('validation.email_repeated', { message }))
+        }
+        if (value === undefined) {
+            return refuseEmail(said('validation.email_missing', { message: 'An email address is required.' }))
+        }
         if (value.length > MAX_EMAIL) {
-            return refuseEmail(`Too long: an email address has at most ${MAX_EMAIL} characters.`)
+            const message = `Too long: an email address has at most ${MAX_EMAIL} characters.`
+            return refuseEmail(said('validation.email_long', { params: { max: MAX_EMAIL }, message }))
         }
         if (UNSTORABLE.test(value) || !emailAddress.safeParse(value).success) {
-            return refuseEmail('Not an email address: write it whole, such as name@example.com.')
+            const message = 'Not an email address: write it whole, such as name@example.com.'
+            return refuseEmail(said('validation.email_invalid', { message }))
         }
 
         const person = await store.memberByEmail({ orgId: found.access.orgId }, value)
@@ -268,9 +287,11 @@ export function projectAccessRoutes(options: ProjectAccessOptions): Hono {
             return problem(c, {
                 status: 404,
                 code: 'access.not_a_member',
-                title: 'Not a member',
-                detail: 'No member of this organization has that email address.',
-                hint: 'Ask an owner or admin of the organization to invite them.'
+                ...said('access.not_a_member.lookup', {
+                    title: 'Not a member',
+                    detail: 'No member of this organization has that email address.',
+                    hint: 'Ask an owner or admin of the organization to invite them.'
+                })
             })
         }
 
@@ -290,8 +311,11 @@ export function projectAccessRoutes(options: ProjectAccessOptions): Hono {
                 problem(c, {
                     status: 413,
                     code: 'request.too_large',
-                    title: 'Body too large',
-                    detail: GRANT_HINT
+                    ...said('request.too_large.access', {
+                        params: { roles: [...PROJECT_ROLES] },
+                        title: 'Body too large',
+                        detail: GRANT_HINT
+                    })
                 })
         }),
         async (c) => {
@@ -309,8 +333,11 @@ export function projectAccessRoutes(options: ProjectAccessOptions): Hono {
                 return problem(c, {
                     status: 422,
                     code: 'validation.failed',
-                    title: 'Invalid roles',
-                    detail: GRANT_HINT,
+                    ...said('validation.failed.access_roles', {
+                        params: { roles: [...PROJECT_ROLES] },
+                        title: 'Invalid roles',
+                        detail: GRANT_HINT
+                    }),
                     errors: body.issues
                 })
             }
@@ -330,14 +357,18 @@ export function projectAccessRoutes(options: ProjectAccessOptions): Hono {
                 return problem(c, {
                     status: 422,
                     code: 'validation.failed',
-                    title: 'Invalid end',
-                    detail: 'Roles given for a while end in the future, at most 30 days from now.',
-                    hint: 'Choose an earlier end, or send "expiresAt": null to give the roles until they are taken back.',
+                    ...said('validation.failed.access_end', {
+                        title: 'Invalid end',
+                        detail: 'Roles given for a while end in the future, at most 30 days from now.',
+                        hint: 'Choose an earlier end, or send "expiresAt": null to give the roles until they are taken back.'
+                    }),
                     errors: [
                         {
                             pointer: '/expiresAt',
                             code: 'out_of_range',
-                            message: 'Between now and 30 days from now.'
+                            ...said('validation.access_end_range', {
+                                message: 'Between now and 30 days from now.'
+                            })
                         }
                     ]
                 })
@@ -347,9 +378,12 @@ export function projectAccessRoutes(options: ProjectAccessOptions): Hono {
                 problem(c, {
                     status: 422,
                     code: 'access.not_a_member',
-                    title: 'Not a member',
-                    detail: `User ${userId} is not a member of this organization, so they cannot hold roles in its projects.`,
-                    hint: 'Invite them to the organization first.'
+                    ...said('access.not_a_member.grant', {
+                        params: { user: userId },
+                        title: 'Not a member',
+                        detail: `User ${userId} is not a member of this organization, so they cannot hold roles in its projects.`,
+                        hint: 'Invite them to the organization first.'
+                    })
                 })
 
             if ((await auth.memberRole(userId, access.orgId)) === null) {
@@ -367,7 +401,10 @@ export function projectAccessRoutes(options: ProjectAccessOptions): Hono {
                     const caller = access.session.user.id
                     const what = 'Making someone a project admin'
 
-                    return problem(c, await stepUpRefusal(auth, caller, what, 'send the request again'))
+                    const then = 'send the request again'
+                    const refusal = await stepUpRefusal(auth, caller, what, then, true, 'admin')
+
+                    return problem(c, wordedStepUp(refusal, 'admin'))
                 }
                 // Let through on what they hold: the write is made only while they still hold it.
                 stillAdminUntil = held.expiresAt
@@ -397,13 +434,23 @@ export function projectAccessRoutes(options: ProjectAccessOptions): Hono {
                 // What was judged has changed since: they may be no member by now.
                 if ((await auth.memberRole(userId, access.orgId)) === null) return notAMember()
 
+                const params = { user: userId, project: project.slug }
+                const title = 'Their roles changed'
+
                 return problem(c, {
                     status: 409,
                     code: 'access.changed',
-                    title: 'Their roles changed',
-                    detail: body.value.onlyNew
-                        ? `User ${userId} holds roles in project ${project.slug} already, so nothing was written. Look at them, then send the request without onlyNew to replace them.`
-                        : `The roles of user ${userId} in project ${project.slug} changed while the request ran, so nothing was written. Look at them again, then send the request again.`
+                    ...(body.value.onlyNew
+                        ? said('access.changed.only_new', {
+                              params,
+                              title,
+                              detail: `User ${userId} holds roles in project ${project.slug} already, so nothing was written. Look at them, then send the request without onlyNew to replace them.`
+                          })
+                        : said('access.changed.meanwhile', {
+                              params,
+                              title,
+                              detail: `The roles of user ${userId} in project ${project.slug} changed while the request ran, so nothing was written. Look at them again, then send the request again.`
+                          }))
                 })
             }
             if (result.changed)
@@ -450,8 +497,11 @@ export function projectAccessRoutes(options: ProjectAccessOptions): Hono {
             problem(c, {
                 status: 404,
                 code: 'not_found',
-                title: 'No roles to take back',
-                detail: `User ${written} holds no roles in project ${project.slug}, so nothing was changed.`
+                ...said('not_found.roles', {
+                    params: { user: written, project: project.slug },
+                    title: 'No roles to take back',
+                    detail: `User ${written} holds no roles in project ${project.slug}, so nothing was changed.`
+                })
             })
         // Postgres takes no such text, and no role is held under it.
         if (UNSTORABLE.test(written)) return nothingHeld()

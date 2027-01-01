@@ -34,7 +34,7 @@ export function snippetRoutes(ports: SnippetRouteOptions): Hono {
     app.get('/:project/actions/:actionId/snippet', describe(api.actionSnippet))
     app.get('/:project/actions/:actionId/snippet', async (c) => {
         c.header('cache-control', 'no-store')
-        const allowed = await configurableProject(c, ports, 'read its workflow snippets')
+        const allowed = await configurableProject(c, ports, 'read its workflow snippets', 'snippets')
         if (!allowed.ok) return allowed.response
         const { project } = allowed
         const asked = c.req.query('config') ?? 'draft'

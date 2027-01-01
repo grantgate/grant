@@ -4,6 +4,7 @@
 
 import { PROJECT_ROLES, type ProjectRole } from '@grantgate/config-model'
 import { Button, Note } from '@grantgate/ui'
+import type { Joined, Words } from '@grantgate/words'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useParams } from '@tanstack/react-router'
 import type { TFunction } from 'i18next'
@@ -25,6 +26,7 @@ import { HelpButton } from '../help-button.tsx'
 import { currentLocale } from '../i18n.ts'
 import { OrgGate, type PinnedOrganization, useAskAgainOnError, useAskAgainWhenRefused } from '../org-gate.tsx'
 import { PROJECT_ACCESS, useProjectPermissions } from '../project-access.ts'
+import { Finding } from '../said.tsx'
 import { type Confirmation, ErrorNote, useShown } from '../ui.tsx'
 import { Labelled } from './labelled.tsx'
 import { useFocusNext } from './order-buttons.tsx'
@@ -738,9 +740,16 @@ function AddDialog({
     const emailError = looked && byEmail && email.trim() === '' ? t('access.emailRequired') : undefined
     const emailIssues =
         lookupError instanceof ApiError && Array.isArray(lookupError.body.errors)
-            ? (lookupError.body.errors as Array<{ pointer?: string; message?: string }>)
+            ? (lookupError.body.errors as Array<{
+                  pointer?: string
+                  message?: string
+                  words?: Words | Joined
+              }>)
             : []
-    const emailFault = emailIssues.find((issue) => issue.pointer === '/email')?.message
+    const emailIssue = emailIssues.find((issue) => issue.pointer === '/email')
+    const emailFault = emailIssue?.message && (
+        <Finding issue={{ message: emailIssue.message, words: emailIssue.words }} />
+    )
     const emailProblem = emailError ?? emailFault
     // The person refused is no longer on offer, which is not a choice this person forgot to make.
     const nobodyLeft = meanwhile && !byEmail && chosen === ''

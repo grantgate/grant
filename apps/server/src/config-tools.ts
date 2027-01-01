@@ -23,12 +23,13 @@ export type TriedConfig = (typeof TRIED_CONFIGS)[number]
 
 /**
  * The project the path names, for a caller who may configure it, or the answer to send instead. `cannot`
- * ends "Your roles … cannot".
+ * ends "Your roles … cannot". `of` names that refusal for a page that shows it.
  */
 export async function configurableProject(
     c: Context,
     { auth, store, roles, clock }: ConfigToolPorts,
-    cannot: string
+    cannot: string,
+    of?: 'snippets' | 'setup'
 ) {
     const allowed = await orgAccess(c, auth)
     if (!allowed.ok) return allowed
@@ -41,28 +42,42 @@ export async function configurableProject(
             response: problem(c, {
                 status: 404,
                 code: 'not_found',
-                title: 'Project not found',
-                detail: `There is no project ${ref} in this organization.`
+                ...said('not_found.config_project', {
+                    params: { ref },
+                    title: 'Project not found',
+                    detail: `There is no project ${ref} in this organization.`
+                })
             })
         }
     }
     const access = await inProject(allowed.access, roles, project.id, clock.now())
 
-    return access.permissions.has('project.configure')
-        ? {
-              ok: true as const,
-              project,
-              userId: allowed.access.session.user.id,
-              userName: allowed.access.session.user.name
-          }
-        : {
-              ok: false as const,
-              response: forbidden(
-                  c,
-                  'project.configure',
-                  `Your roles in this organization and in project ${project.slug} cannot ${cannot}. Ask a project admin for the builder role.`
-              )
-          }
+    if (access.permissions.has('project.configure')) {
+        const { session } = allowed.access
+
+        return { ok: true as const, project, userId: session.user.id, userName: session.user.name }
+    }
+    const detail = `Your roles in this organization and in project ${project.slug} cannot ${cannot}. Ask a project admin for the builder role.`
+    const words =
+        of &&
+        said(`auth.forbidden.configure_${of}`, {
+            params: { project: project.slug },
+            title: 'Needs project.configure',
+            detail
+        }).words
+
+    return { ok: false as const, response: forbidden(c, 'project.configure', detail, words) }
+}
+
+const PUBLISHED_INSTEAD = 'Ask for the published configuration instead, with config set to published.'
+
+/** Named where what to do is the usual: a route with its own advice says it in English. */
+function noOpenDraft(slug: string, then: string) {
+    const answer = { title: 'No draft', detail: `Project ${slug} has no open draft. ${then}` }
+
+    return then === PUBLISHED_INSTEAD
+        ? said('config.no_draft.tried', { params: { project: slug }, ...answer })
+        : answer
 }
 
 type Read =
@@ -76,7 +91,7 @@ export async function triedConfig(
     project: ProjectRow,
     which: TriedConfig,
     /** What to do where there is no draft, for a route that takes no `config`. */
-    noDraft = 'Ask for the published configuration instead, with config set to published.'
+    noDraft = PUBLISHED_INSTEAD
 ): Promise<Read> {
     const no = (response: Response) => ({ ok: false as const, response })
     const revision =
@@ -92,14 +107,16 @@ export async function triedConfig(
                 ? problem(c, {
                       status: 404,
                       code: 'config.no_draft',
-                      title: 'No draft',
-                      detail: `Project ${project.slug} has no open draft. ${noDraft}`
+                      ...noOpenDraft(project.slug, noDraft)
                   })
                 : problem(c, {
                       status: 404,
                       code: 'project.not_published',
-                      title: 'Project not published',
-                      detail: `Project ${project.slug} has no published configuration yet. Ask for its draft instead.`
+                      ...said('project.not_published.tried', {
+                          params: { project: project.slug },
+                          title: 'Project not published',
+                          detail: `Project ${project.slug} has no published configuration yet. Ask for its draft instead.`
+                      })
                   })
         )
     }

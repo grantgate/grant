@@ -553,6 +553,62 @@ describe('the access page', () => {
         expect(listed().join(' ')).toContain('Approver')
     })
 
+    it('says in Thai why access was refused, over the dialog', async () => {
+        managed()
+        server.projectAccess = [person('u-kim', ['approver'])]
+        const detail =
+            "Only project admins of web and the organization's owners and admins can see and change who holds roles in it."
+        server.projectAccessWriteProblem = {
+            status: 403,
+            body: {
+                code: 'auth.forbidden',
+                detail,
+                words: { id: 'auth.forbidden.access', params: { project: 'web' } }
+            },
+            times: 99
+        }
+        await render('/projects/web/access')
+        await press('Change roles Kim Duarte')
+        await tick('Deployer')
+        await press('Save changes')
+        await act(() => chooseLocale('th'))
+
+        expect(dialogText()).toContain('เฉพาะผู้ดูแลโปรเจกต์ web และเจ้าของหรือผู้ดูแลองค์กร')
+        expect(dialogText()).not.toContain(detail)
+    })
+
+    it('says in Thai what is wrong with an email address the server refuses', async () => {
+        managed()
+        server.members = [owner]
+        const message = 'Too long: an email address has at most 320 characters.'
+        server.projectPersonProblem = {
+            status: 422,
+            body: {
+                code: 'validation.failed',
+                detail: 'Send ?email=<address> once, with one email address.',
+                words: { id: 'validation.failed.email' },
+                errors: [
+                    {
+                        pointer: '/email',
+                        code: 'invalid',
+                        message,
+                        words: { id: 'validation.email_long', params: { max: 320 } }
+                    }
+                ]
+            },
+            times: 99
+        }
+        await render('/projects/web/access')
+        await press('Add people')
+        await type(emailField(), 'nobody@acme.test')
+        await press('Find person')
+        expect(dialogText()).toContain(message)
+        await act(() => chooseLocale('th'))
+
+        expect(dialogText()).toContain('ยาวเกินไป อีเมลยาวได้ไม่เกิน 320 อักขระ')
+        expect(dialogText()).not.toContain(message)
+    })
+
     it('says a changed list after a conflict, and keeps the dialog open', async () => {
         managed()
         server.projectAccess = [person('u-kim', ['approver'])]
