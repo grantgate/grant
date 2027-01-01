@@ -1302,5 +1302,27 @@ export const SAYINGS = {
     'not_found.organization': { fields: titled, params: {} },
     // A template that stops where a name belongs
     'TPL-102.name_end': { fields: message, params: {} },
-    'TPL-103.name_end': { fields: message, params: {} }
+    'TPL-103.name_end': { fields: message, params: {} },
+    // Invitations to an organization
+    'request.too_large.invitation': { fields: titled, params: {} },
+    'auth.forbidden.invite': { fields: titled, params: {} },
+    'auth.forbidden.invite_owner': { fields: titled, params: {} },
+    'validation.failed.invitation': { fields: titled, params: {} },
+    'validation.failed.invitation_token': { fields: titled, params: {} },
+    'auth.step_up_required.invite': { fields: titled, params: { minutes: 'number' } },
+    'auth.passkey_required.invite': { fields: titled, params: { minutes: 'number' } },
+    'auth.passkey_unavailable.invite': { fields: titled, params: { minutes: 'number', why: 'quoted' } },
+    'invitation.already_member.person': { fields: titled, params: {} },
+    'invitation.already_member.you': { fields: titled, params: { organization: 'string' } },
+    'invitation.already_invited': { fields: titled, params: {} },
+    'invitation.limit': { fields: titled, params: {} },
+    'invitation.refused.not_allowed': { fields: titled, params: {} },
+    'invitation.refused.again': { fields: titled, params: {} },
+    'invitation.refused.library': { fields: titled, params: { why: 'quoted' } },
+    'not_found.invitation': { fields: titled, params: {} },
+    'rate_limited.invitation_link': { fields: titled, params: {} },
+    'auth.unauthenticated.invitation': { fields: titled, params: {} },
+    'invitation.unusable': { fields: titled, params: {} },
+    'invitation.other_address': { fields: titled, params: { email: 'string' } },
+    'invitation.organization_full': { fields: titled, params: {} }
 } as const satisfies Record<string, Saying>

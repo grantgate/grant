@@ -210,7 +210,7 @@ export async function stepUpRefusal(
     then: string,
     refused = true,
     /** Set by who has the sentence for a server that takes no passkey; its reason is the server's own. */
-    of?: 'config'
+    of?: 'config' | 'invite'
 ): Promise<Problem> {
     const lacks = await auth.stepUpLacks(userId, refused)
 
@@ -235,12 +235,15 @@ export async function stepUpRefusal(
         code: 'auth.passkey_unavailable',
         title,
         detail,
-        ...(of === 'config' && said('auth.passkey_unavailable.config', { params, title, detail }))
+        ...(of && said(`auth.passkey_unavailable.${of}`, { params, title, detail }))
     }
 }
 
 /** A step-up refusal with the id of what it was asked for. A server that takes no passkey says why itself. */
-export function wordedStepUp(problem: Problem, of: 'decision' | 'start' | 'secret' | 'limits'): Problem {
+export function wordedStepUp(
+    problem: Problem,
+    of: 'decision' | 'start' | 'secret' | 'limits' | 'invite'
+): Problem {
     const params = { minutes: SESSION.freshSeconds / 60 }
     const text = { params, title: problem.title, detail: problem.detail }
     if (problem.code === 'auth.step_up_required') {

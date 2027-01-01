@@ -9,7 +9,7 @@ import { describe, expect, it } from 'vitest'
 import { readJson } from './body.ts'
 import { meRoutes } from './me.ts'
 import { createDescribedApp as createApp } from './openapi.fixtures.ts'
-import { ORGANIZATION_HEADER, type OrgAuth, orgAccess } from './org-access.ts'
+import { ORGANIZATION_HEADER, type OrgAuth, orgAccess, stepUpRefusal, wordedStepUp } from './org-access.ts'
 import { readPage } from './paging.ts'
 
 const BASE = 'https://grant.test'
@@ -139,5 +139,26 @@ describe('a refusal before a route', () => {
             [{ id: 'validation.page_cursor' }, []],
             [{ id: 'validation.page_limit', params: { max: 200 } }, []]
         ])
+    })
+})
+
+describe('a step-up refusal on a page of settings', () => {
+    const lacking = (lacks: 'confirmation' | 'passkey' | { unavailable: string }) =>
+        ({ stepUpLacks: async () => lacks }) as unknown as OrgAuth
+
+    it.each([
+        ['auth.step_up_required.invite', 'confirmation', { minutes: 5 }],
+        ['auth.passkey_required.invite', 'passkey', { minutes: 5 }],
+        [
+            'auth.passkey_unavailable.invite',
+            { unavailable: 'no address is configured' },
+            { minutes: 5, why: 'no address is configured' }
+        ]
+    ] as const)('names %s', async (id, lacks, params) => {
+        const refusal = await stepUpRefusal(lacking(lacks), 'u1', 'Inviting', 'retry', true, 'invite')
+        const named = wordedStepUp(refusal, 'invite')
+
+        expect(named.words).toEqual({ id, params })
+        expect(untold(named)).toEqual([])
     })
 })
