@@ -10,6 +10,7 @@ import {
     type RunStatus
 } from '@grantgate/config-model'
 import { CANCELLED_UNCONFIRMED, type OrgScope } from '@grantgate/core'
+import { said } from '@grantgate/words'
 import { type SQL, sql } from 'drizzle-orm'
 import { isUuid } from './config-store.ts'
 import { approvalEligibilityParameters, type ObservedApprover } from './run-approval-eligibility.ts'
@@ -424,8 +425,10 @@ const cancelledUnsure = {
     result: JSON.stringify({
         error: {
             code: CANCELLED_UNCONFIRMED,
-            message:
-                'Cancelled while Grant did not know whether the provider had started it. It may still be working there.'
+            ...said('failure.cancelled_unconfirmed', {
+                message:
+                    'Cancelled while Grant did not know whether the provider had started it. It may still be working there.'
+            })
         }
     })
 }

@@ -8,6 +8,7 @@ import {
     type Decidable,
     decisionButtons,
     defaultRunTitle,
+    type Locale,
     strings
 } from '@grantgate/card-model'
 import { type Channel, LIMITS } from '@grantgate/config-model'
@@ -44,6 +45,19 @@ const TITLE_KEYS = {
 
 const MAX_ERROR = 1000
 
+/**
+ * A stored reason in the language of a channel: its message and its hint, each as it was stored where it cannot
+ * be said in that language. `time` writes a time as the channel reads it.
+ */
+export type ReasonWording = (
+    error: NonNullable<RunResult['error']>,
+    locale: Locale,
+    time: (instant: string) => string
+) => { message: string; hint: string | undefined }
+
+/** A stored reason as the card says it. */
+type Reason = (error: RunResult['error']) => string | null
+
 /** The values a template reads, each by its path. */
 const reads = (source: string) =>
     (parseTemplate(source).ast?.parts ?? []).flatMap((part) =>
@@ -55,7 +69,8 @@ function resultOf(
     facts: RunCardFacts,
     scope: ReturnType<typeof runScope>,
     channel: Channel,
-    warnings: CardIssue[]
+    warnings: CardIssue[],
+    reason: Reason
 ) {
     const { run, admitted, config, project, now } = facts
     const result = actionIn(admitted, run.actionId)?.result
@@ -138,7 +153,7 @@ function resultOf(
             null,
         duration: finishedRunCardTiming(scope.run, channel.locale).result.duration,
         // A template that reads it on a success gets nothing, whatever an earlier attempt left behind.
-        error: run.status === 'succeeded' ? null : errorText(run.result?.error, timezone)
+        error: run.status === 'succeeded' ? null : reason(run.result?.error)
     }
 }
 
@@ -160,7 +175,8 @@ function cardTime(instant: string, timezone = 'UTC') {
  * Why a run did not succeed and what to do next. A stored error holds sentences of Grant's or of its
  * connector's (`ConnectorError.message`): they may name a repository, a branch or the HTTP status the provider
  * answered with, and do not quote a provider's own words. They are cleaned here as any text on a card is, lose
- * the code marks they have for an API, and have a time they name written for people.
+ * the code marks they have for an API, and have a time they name written for people. In a channel of another
+ * language they are cleaned the same way once they are said in it.
  */
 function errorText(error: RunResult['error'], timezone: string | undefined) {
     const written = [error?.message, error?.hint].filter(Boolean).join(' ')
@@ -176,7 +192,7 @@ function errorText(error: RunResult['error'], timezone: string | undefined) {
  * What the approval card of a request says once it ended with nothing sent: why, where Grant knows it. Such a
  * run has no card of its end.
  */
-function unsentResult({ run, placement, expiredBy, config }: RunCardFacts, channel: Channel) {
+function unsentResult({ run, placement, expiredBy }: RunCardFacts, channel: Channel, reason: Reason) {
     const reasons: Record<string, string> = strings(channel.locale).expired
     const error =
         placement.status === 'expired'
@@ -184,7 +200,7 @@ function unsentResult({ run, placement, expiredBy, config }: RunCardFacts, chann
                 ? reasons[expiredBy]
                 : null
             : placement.status === 'dispatch_failed'
-              ? errorText(run.result?.error, channel.timezone ?? config.project.timezone)
+              ? reason(run.result?.error)
               : null
 
     return error ? { error } : null
@@ -245,8 +261,15 @@ export function runCardInput(
         revision: number
         /** The release's buttons, or those that decide on the run; none unless given. */
         buttons?: CardInput['buttons']
+        /** Says a stored reason in the channel's language; without it the reason is as it was stored. */
+        wording?: ReasonWording
     }
-): { input: CardInput; warnings: CardIssue[] } {
+): {
+    input: CardInput
+    warnings: CardIssue[]
+    /** Where the reason was said in the channel's language: the same input with the reason as stored. */
+    unworded?: CardInput
+} {
     const { run, placement, people, release, project, config, channel, now } = facts
     const scope = runScope(facts)
     const warnings: CardIssue[] = []
@@ -281,6 +304,22 @@ export function runCardInput(
     if (placement.card === 'release' && run.externalUrl && !scope.run.externalUrl)
         warnings.push(withheld('run log', 'urls.runLog'))
 
+    let stored: string | null | undefined
+    const reason: Reason = (error) => {
+        const written = errorText(error, timezone)
+        if (!error || !facts.wording) return written
+
+        const worded = facts.wording(error, channel.locale, (instant) => cardTime(instant, timezone))
+        const said = errorText({ ...error, ...worded }, timezone)
+        if (said !== written) stored = written
+
+        return said
+    }
+    const result =
+        placement.event === 'run.finished'
+            ? resultOf(facts, scope, channel, warnings, reason)
+            : unsentResult(facts, channel, reason)
+
     const input: CardInput = {
         cardKey: cardKeyOf(placement, run, release.id),
         rev: facts.revision,
@@ -308,10 +347,7 @@ export function runCardInput(
                           expiresAt: placement.status === 'awaiting_approval' ? run.expiresAt : null
                       }
                     : null,
-            result:
-                placement.event === 'run.finished'
-                    ? resultOf(facts, scope, channel, warnings)
-                    : unsentResult(facts, channel),
+            result,
             freeze: null
         },
         lists: {
@@ -341,5 +377,11 @@ export function runCardInput(
         }
     }
 
-    return { input, warnings }
+    return {
+        input,
+        warnings,
+        ...(stored !== undefined && {
+            unworded: { ...input, context: { ...input.context, result: { ...result, error: stored } } }
+        })
+    }
 }

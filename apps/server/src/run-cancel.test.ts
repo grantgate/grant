@@ -5,6 +5,7 @@ import type { ProjectRole } from '@grantgate/config-model'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Person } from './auth.fixtures.ts'
 import { asIfSent } from './rate-limit.fixtures.ts'
+import { reasonWording } from './reason-words.ts'
 import {
     answer,
     appFor,
@@ -666,10 +667,16 @@ describe('cancelling a run Grant may already have sent', () => {
                 comment: 'Stopped by hand'
             }
         })
-        expect(await store.getRunDetail(runId)).toMatchObject({
+        const cancelled = await store.getRunDetail(runId)
+        expect(cancelled).toMatchObject({
             dispatchUncertain: false,
-            result: { error: { code: 'cancelled_unconfirmed' } }
+            result: {
+                error: { code: 'cancelled_unconfirmed', words: { id: 'failure.cancelled_unconfirmed' } }
+            }
         })
+        // What a card of a Thai channel says of it.
+        const error = cancelled?.result?.error
+        expect(error && reasonWording(error, 'th', String).message).toMatch(/^ยกเลิกตอนที่ Grant ยังไม่รู้/)
         expect(jobs()).toEqual(['dead'])
         // A repeat is answered like any other, with or without the field.
         expect(await cancel(requester, runId)).toMatchObject(done)

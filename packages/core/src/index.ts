@@ -289,7 +289,7 @@ export {
     runEventNamespace,
     runWasSent
 } from './run-card.ts'
-export { approvalButtons, runCardInput } from './run-card-input.ts'
+export { approvalButtons, type ReasonWording, runCardInput } from './run-card-input.ts'
 export { finishedRunCardTiming } from './run-card-timing.ts'
 export {
     inputSupported,
