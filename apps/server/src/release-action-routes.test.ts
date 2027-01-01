@@ -103,7 +103,7 @@ function wrongWords(body: Actions): string[] {
 }
 
 /** Without an id: what a page cannot meet, and the sign-in's. A page never reads the draft either. */
-const UNWORDED = ['Not signed in', 'Project not published', 'No such configuration']
+const UNWORDED = ['Not signed in', 'No such configuration']
 
 /** `null` for someone signed out. */
 async function read(

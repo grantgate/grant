@@ -1019,6 +1019,22 @@ describe('confirming a chat link', () => {
         expect(container.textContent).toContain('Action นี้ต้องยืนยันด้วย Passkey และคุณยังไม่มี Passkey')
     })
 
+    it('says in Thai why a start was refused, by the server’s words', async () => {
+        await chooseLocale('th')
+        server.runs = [
+            problem(423, 'run.freeze_active', 'No run was created because of a freeze.', {
+                title: 'The environment is frozen',
+                words: { id: 'run.freeze_active.start_frozen' }
+            })
+        ]
+
+        await render()
+        await press('รัน Ship')
+
+        expect(container.textContent).toContain('ยังไม่ได้สร้าง Run เพราะอยู่ในช่วง Freeze')
+        expect(container.textContent).not.toContain('No run was created')
+    })
+
     it('says in Thai why a link does not open', async () => {
         await chooseLocale('th')
         server.link = problem(

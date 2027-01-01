@@ -1844,5 +1844,27 @@ export const SAYINGS = {
     'release.filter.status': { fields: detail, params: { statuses: 'list' } },
     'release.filter.search': { fields: detail, params: { max: 'number' } },
     'release.filter.unstorable': { fields: detail, params: {} },
-    'project.not_published.actions': { fields: titled, params: { slug: 'string' } }
+    'project.not_published.actions': { fields: titled, params: { slug: 'string' } },
+    // The filters of the list of runs (apps/server/src/run-read-routes.ts).
+    'run.filter.repeated': { fields: detail, params: { list: ['yes', 'no'] } },
+    'run.filter.status': { fields: detail, params: { statuses: 'list' } },
+    'run.filter.source': { fields: detail, params: { sources: 'list' } },
+    'run.filter.id': { fields: detail, params: { max: 'number' } },
+    'run.filter.time': { fields: detail, params: {} },
+    'run.filter.order': { fields: detail, params: {} },
+    'run.filter.project_required': { fields: detail, params: { status: 'string' } },
+    'run.filter.needs_project': {
+        fields: detail,
+        params: { kind: ['action', 'environment', 'release', 'list'] }
+    },
+    'not_found.run_read': { fields: titled, params: {} },
+    // A decision a person has made already, as their own page says it.
+    'approval.duplicate.mine': { fields: title, params: {} },
+    // A start that is not taken (apps/server/src/run-start.ts).
+    'idempotency.mismatch.run': { fields: titled, params: {} },
+    'run.confirm_required.typed': { fields: titled, params: {} },
+    'run.confirm_required.yes': { fields: titled, params: {} },
+    'run.lock_conflict.request': { fields: titled, params: {} },
+    'run.lock_conflict.free': { fields: titled, params: {} },
+    'run.rerun_not_allowed.request': { fields: titled, params: {} }
 } as const satisfies Record<string, Saying>

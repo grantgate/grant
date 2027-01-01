@@ -222,17 +222,13 @@ async function publish(
 }
 
 /**
- * The refusals without an id: those the run form words itself (a lock, the rerun policy, confirming and the
- * passkey), those only a program can meet, and what every route refuses a session or a role with.
+ * The refusals without an id: those the run form words itself (the passkey), those only a program can meet,
+ * and what every route refuses a session or a role with.
  */
 const WITHOUT_WORDS = [
     'auth.passkey_required',
     'auth.step_up_required',
     'auth.unauthenticated',
-    'idempotency.mismatch',
-    'run.confirm_required',
-    'run.lock_conflict',
-    'run.rerun_not_allowed',
     // Only of a body that no page sends: a reason and inputs are named.
     'validation.failed'
 ]

@@ -136,7 +136,8 @@ async function refusalOf(
         const refusal = await stepUpRefusal(ports.auth, id, ...STEP_UP_DECISION, false)
         return blockedBy(wordedStepUp(refusal, 'decision'))
     }
-    return { code: 'approval.duplicate', title: 'You have already decided', decision: judged.decision }
+    const { title, words } = said('approval.duplicate.mine', { title: 'You have already decided' })
+    return { code: 'approval.duplicate', title, words, decision: judged.decision }
 }
 
 /**

@@ -155,8 +155,10 @@ type RunContext = Context<{ Variables: { access: OrgAccess } }>
 const keyUsed: Problem = {
     status: 422,
     code: 'idempotency.mismatch',
-    title: 'Idempotency key already used',
-    detail: 'Retry the original request unchanged, or use a new Idempotency-Key for a different run.'
+    ...said('idempotency.mismatch.run', {
+        title: 'Idempotency key already used',
+        detail: 'Retry the original request unchanged, or use a new Idempotency-Key for a different run.'
+    })
 }
 
 /** A rule's reason as a refusal carries it, with the id where the words are Grant's. */
@@ -836,13 +838,21 @@ export function runStartRoutes({ auth, store, clock, ids, log, clientIp, onEvent
                         ? confirm !== typed.expected && confirm !== typed.headerValue
                         : asked && confirm !== 'yes'
                 ) {
+                    const title = 'Confirmation required'
+                    const how = typed
+                        ? said('run.confirm_required.typed', {
+                              title,
+                              detail: 'Confirm by typing the value shown and sending it in X-Grant-Confirm.'
+                          })
+                        : said('run.confirm_required.yes', {
+                              title,
+                              detail: 'Confirm the action and send X-Grant-Confirm: yes.'
+                          })
+
                     return refuse({
                         status: 428,
                         code: 'run.confirm_required',
-                        title: 'Confirmation required',
-                        detail: typed
-                            ? 'Confirm by typing the value shown and sending it in X-Grant-Confirm.'
-                            : 'Confirm the action and send X-Grant-Confirm: yes.',
+                        ...how,
                         ...(typed && { expected: typed.expected, headerValue: typed.headerValue }),
                         ...(effects.visibility === 'warned' && {
                             warnings: effects.reasons
@@ -1230,24 +1240,30 @@ export function runStartRoutes({ auth, store, clock, ids, log, clientIp, onEvent
                     return refuse({
                         status: 409,
                         code: 'run.lock_conflict',
-                        title: 'The run request encountered a lock conflict',
-                        detail: `Check the other run’s current status. If it has not been sent to your provider, ${mayCancel}. Retry with the same idempotency key and request body after the lock is free.`,
+                        ...said('run.lock_conflict.request', {
+                            title: 'The run request encountered a lock conflict',
+                            detail: `Check the other run’s current status. If it has not been sent to your provider, ${mayCancel}. Retry with the same idempotency key and request body after the lock is free.`
+                        }),
                         holder: runView(created.holder)
                     })
                 if (created.reason === 'rerun')
                     return refuse({
                         status: 409,
                         code: 'run.rerun_not_allowed',
-                        title: 'Rerun not allowed',
-                        detail: 'The action’s rerun policy does not allow another run: one of this release revision and environment has already succeeded or is still active. Runs that ended without being sent to a provider do not count. Check that run or choose an eligible release revision.',
+                        ...said('run.rerun_not_allowed.request', {
+                            title: 'Rerun not allowed',
+                            detail: 'The action’s rerun policy does not allow another run: one of this release revision and environment has already succeeded or is still active. Runs that ended without being sent to a provider do not count. Check that run or choose an eligible release revision.'
+                        }),
                         blockedBy: runView(created.blocker)
                     })
                 // What is left, `lock_conflict`: the holder is not one this caller may be shown.
                 return problem(c, {
                     status: 409,
                     code: 'run.lock_conflict',
-                    title: 'The run request encountered a lock conflict',
-                    detail: 'Retry with the same idempotency key and request body after the lock is free.'
+                    ...said('run.lock_conflict.free', {
+                        title: 'The run request encountered a lock conflict',
+                        detail: 'Retry with the same idempotency key and request body after the lock is free.'
+                    })
                 })
             }
         })

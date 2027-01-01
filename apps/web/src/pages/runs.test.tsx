@@ -499,6 +499,32 @@ describe('the runs of a project in Thai', () => {
         expect(button('อ่านอีกครั้ง')).toBeDefined()
     })
 
+    it('says in Thai why a filter is refused, each one named', async () => {
+        await chooseLocale('th')
+        const detail = 'Change Status (One or more of queued, running, separated by commas), then list again.'
+        api.answer = () => ({
+            status: 422,
+            body: {
+                code: 'validation.failed',
+                detail,
+                words: {
+                    detail: [
+                        { id: 'filter.change' },
+                        { id: 'filter.named', params: { filter: 'status' } },
+                        { id: 'run.filter.status', params: { statuses: ['queued', 'running'] } }
+                    ]
+                }
+            }
+        })
+
+        await open()
+
+        expect(container.textContent).toContain(
+            'แก้ตัวกรองแล้วโหลดรายการใหม่ สถานะ: ต้องเป็นค่าใน queued และ running หนึ่งค่าหรือหลายค่า'
+        )
+        expect(container.textContent).not.toContain('then list again')
+    })
+
     it('writes the swapped-date error in Thai', async () => {
         await chooseLocale('th')
         api.answer = () => failed(422, 'Change Since (Must not be later than until), then list again.')

@@ -11,7 +11,7 @@ import { type Context, Hono } from 'hono'
 import type { z } from 'zod'
 import { describe } from './api-docs.ts'
 import { type OrgAuth, orgAccess } from './org-access.ts'
-import { cursorTime, cursorUuid, filterRefusal, readPage, writeCursor } from './paging.ts'
+import { cursorTime, cursorUuid, filterReason, filterRefusal, readPage, writeCursor } from './paging.ts'
 import { problem } from './problem.ts'
 import { whereRan } from './release-ran.ts'
 import * as api from './release-reads.docs.ts'
@@ -88,12 +88,6 @@ const FILTER_NAMES: Record<string, string> = {
     '/cursor': 'cursor'
 }
 
-/** Why one filter is not taken: its message, and what names it inside the refusal's detail. */
-const why = (message: string, named: (detail: string) => { words: Words }) => ({
-    message,
-    words: named(message).words
-})
-
 /** U+0000 or half of a surrogate pair: Postgres cannot compare them, so no release has one. */
 const unreadable = (pointer: string, value: string | undefined): FilterError[] =>
     value !== undefined && UNSTORABLE.test(value)
@@ -101,8 +95,9 @@ const unreadable = (pointer: string, value: string | undefined): FilterError[] =
               {
                   pointer,
                   code: 'invalid',
-                  ...why('Has U+0000 or half of a surrogate pair, which no tag or type holds.', (detail) =>
-                      said('release.filter.unstorable', { detail })
+                  ...filterReason(
+                      'Has U+0000 or half of a surrogate pair, which no tag or type holds.',
+                      (detail) => said('release.filter.unstorable', { detail })
                   )
               }
           ]
@@ -120,7 +115,7 @@ function readFilter(c: Context): Filter {
                   {
                       pointer: '/type',
                       code: 'invalid',
-                      ...why('A release type id, 1 to 200 characters.', (detail) =>
+                      ...filterReason('A release type id, 1 to 200 characters.', (detail) =>
                           said('release.filter.type', { detail })
                       )
                   }
@@ -131,7 +126,7 @@ function readFilter(c: Context): Filter {
                   {
                       pointer: '/status',
                       code: 'invalid',
-                      ...why(
+                      ...filterReason(
                           `One or more of ${RELEASE_STATUSES.join(', ')}, separated by commas.`,
                           (detail) =>
                               said('release.filter.status', {
@@ -148,7 +143,7 @@ function readFilter(c: Context): Filter {
                   {
                       pointer: '/q',
                       code: 'invalid',
-                      ...why(`At most ${MAX_SEARCH} characters.`, (detail) =>
+                      ...filterReason(`At most ${MAX_SEARCH} characters.`, (detail) =>
                           said('release.filter.search', { params: { max: MAX_SEARCH }, detail })
                       )
                   }
