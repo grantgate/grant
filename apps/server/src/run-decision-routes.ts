@@ -469,7 +469,7 @@ export function runDecisionRoutes({
                 // Said once the run and the calendar hold nothing against it: then as the person can act.
                 if (judged.problem.code !== 'auth.step_up_required') return problem(c, judged.problem)
                 const { id } = access.session.user
-                const refusal = await stepUpRefusal(auth, id, ...STEP_UP_DECISION)
+                const refusal = await stepUpRefusal(auth, id, ...STEP_UP_DECISION, true, 'decision')
                 return problem(c, wordedStepUp(refusal, 'decision'))
             }
             if (judged.kind === 'moved') return 'moved'

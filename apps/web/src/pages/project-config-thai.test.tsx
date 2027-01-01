@@ -185,6 +185,26 @@ describe('the configuration page in Thai', () => {
         expect(container.textContent).toContain('ส่งขออนุมัติแล้ว ต้องให้คนที่ Publish ได้เป็นผู้อนุมัติ')
     })
 
+    it('says in Thai to an approver that the draft changed before it could be checked', async () => {
+        server.draft = { ...draftAt(4), status: 'pending_approval', editors: ['u-author'] }
+        server.once = {
+            status: 412,
+            body: {
+                code: 'config.draft_conflict',
+                title: 'The draft changed',
+                detail: 'The draft is now "r-1.5", not the one you read.',
+                draftVersion: 5
+            }
+        }
+        await chooseLocale('th')
+        await render('/projects/web')
+        await settle()
+
+        expect(alert()).toContain('มีคนเปลี่ยนฉบับร่างหลังจากคุณโหลดหน้านี้ จึงไม่ได้ทำอะไร')
+        expect(alert()).not.toContain('not the one you read')
+        expect(button('โหลดฉบับร่างล่าสุดเพื่อรีวิว')).toBeTruthy()
+    })
+
     it('passes the page words of a refusal in Thai', async () => {
         server.draft = draftAt(2, { v: 2 })
         server.once = {

@@ -21,7 +21,7 @@ import type {
     ProjectRow,
     ReleaseStore
 } from '@grantgate/db'
-import { spaceLocales } from './chat-locale.ts'
+import { postingChannels, spaceLocales } from './chat-locale.ts'
 import { errorFields } from './error-text.ts'
 import { memberAccess, type OrgAuth } from './org-access.ts'
 import { rateLimit } from './rate-limit.ts'
@@ -119,24 +119,14 @@ async function report(
     const posting: { project: ProjectRow; block: string; idle: boolean }[] = []
     const unchecked: string[] = []
 
-    // A channel nothing routes to is sent no card, so it says nothing of what a space is for.
-    const posts = ({ channels, routing, actions, project }: ProjectConfig) => {
-        if (space === undefined) return true
-
-        const used = new Set([
-            project.defaultChannel,
-            ...routing.flatMap((route) => route.channels),
-            ...actions.flatMap((action) => action.notify.flatMap((each) => each.channels))
-        ])
-
-        return channels.some(
+    const posts = (config: ProjectConfig) =>
+        space === undefined ||
+        postingChannels(config).some(
             (channel) =>
-                used.has(channel.id) &&
                 channel.kind === 'google_chat' &&
                 channel.connection === connection.id &&
                 channel.target === space
         )
-    }
 
     for (const project of allowed) {
         if (late()) return undefined

@@ -212,6 +212,16 @@ describe('deciding on a run that waits', () => {
 
     const freeze = { code: 'run.freeze_active', title: 'Frozen', freezeReason: 'Sale week' }
 
+    it('says in Thai that the server takes no passkey, under a button that cannot be pressed', async () => {
+        const words = { id: 'auth.passkey_unavailable.decision', params: { minutes: 5, why: 'no https' } }
+        const blocked = { code: 'auth.passkey_unavailable', title: 'Passkeys are not available', words }
+        await open({ approval: blockedFor(blocked) })
+        await act(async () => void (await chooseLocale('th', false)))
+
+        expect(document.getElementById('why')?.textContent).toBe('ใช้ Passkey ไม่ได้')
+        await act(async () => void (await chooseLocale('en', false)))
+    })
+
     it('offers to reject where only a fresh passkey is wanting for it', async () => {
         await open({ approval: blockedFor(freeze, false, { code: 'auth.step_up_required', title: 'x' }) })
 

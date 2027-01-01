@@ -269,6 +269,10 @@
                 "title": "ใช้ Passkey ไม่ได้",
                 "detail": "การ Publish การเปลี่ยนที่อาจกระทบ Environment แบบ Protected ต้องยืนยันด้วย Passkey ภายใน {minutes} นาทีล่าสุด และเซิร์ฟเวอร์นี้รับ Passkey ไม่ได้: {why} ให้ผู้ดูแลระบบ Grant แก้"
             },
+            "decision": {
+                "title": "ใช้ Passkey ไม่ได้",
+                "detail": "การอนุมัติหรือปฏิเสธต้องยืนยันด้วย Passkey ภายใน {minutes} นาทีล่าสุด และเซิร์ฟเวอร์นี้รับ Passkey ไม่ได้: {why} ให้ผู้ดูแลระบบ Grant แก้"
+            },
             "invite": {
                 "title": "ใช้ Passkey ไม่ได้",
                 "detail": "การเชิญเจ้าของหรือผู้ดูแลต้องยืนยันด้วย Passkey ภายใน {minutes} นาทีล่าสุด และเซิร์ฟเวอร์นี้รับ Passkey ไม่ได้: {why} ให้ผู้ดูแลระบบ Grant แก้"
@@ -4681,7 +4685,7 @@
                 "detail": "ยาวได้ไม่เกิน {max} อักขระ"
             },
             "unstorable": {
-                "detail": "มี U+0000 หรือ surrogate ครึ่งคู่ ซึ่งไม่มี Tag หรือชนิด ไหนมี"
+                "detail": "มี U+0000 หรือ surrogate ครึ่งคู่ ซึ่งไม่มี Tag หรือชนิดไหนมี"
             }
         },
         "test_too_slow": {
