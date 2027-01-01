@@ -3,7 +3,7 @@
 // Adding and changing a channel, and choosing the default one, against a scripted server.
 import { act } from 'react'
 import { afterEach, describe, expect, it } from 'vitest'
-import type { ConnectorKindView } from '../api.ts'
+import type { ConnectorKindView, ProjectSecretConnection } from '../api.ts'
 import { starterDocument } from '../draft-data.ts'
 import { chooseLocale } from '../i18n.ts'
 import {
@@ -354,5 +354,193 @@ describe('the default channel', () => {
         expect(control<HTMLSelectElement>('Anything else goes to').disabled).toBe(true)
         expect(button('Add a channel')).toBeUndefined()
         expect(button('Change Releases')).toBeUndefined()
+    })
+})
+
+describe('the webhook URL kept under the name a channel writes', () => {
+    const NAME = 'Secret that holds the webhook URL'
+    const HOOKS: ProjectSecretConnection = {
+        id: chatId,
+        name: 'Acme Chat',
+        keeps: 'address',
+        address: null,
+        rowVersion: 1,
+        secrets: ['SERVICE_ACCOUNT_KEY', 'RELEASE_HOOK_URL'],
+        allowed: true
+    }
+    const VALUE = {
+        id: 'v-1',
+        connectionId: chatId,
+        name: 'TEAM_HOOK',
+        version: 1,
+        fingerprint: 'beefbeef',
+        updatedAt: '2026-12-11T09:00:00.000Z',
+        updatedBy: 'u-2',
+        updatedByName: 'Kim',
+        updatedByEmail: null
+    }
+    const keeping = (over: Partial<ProjectSecretConnection> = {}) => {
+        server.projectSecrets = { items: [VALUE], connections: [{ ...HOOKS, ...over }], places: [] }
+    }
+    const adding = async () => {
+        await open(withChannels([]))
+        await click('Add a channel')
+        await type(control('Name'), 'Hook')
+        await choose('Connection', chatId)
+        await pick('Through an incoming webhook')
+        await settle()
+    }
+    const said = () => dialog()?.querySelector('[role="status"]')?.textContent ?? ''
+    const link = () => dialog()?.querySelector<HTMLAnchorElement>('a[href*="/configure/variables"]')
+    const suggested = () => {
+        const list = window.document.getElementById(control(NAME).getAttribute('list') as string)
+
+        return [...(list?.querySelectorAll('option') ?? [])].map((each) => each.value)
+    }
+
+    /** A name written and left, as a person goes on to the next thing. */
+    const enter = async (name: string, label = NAME) => {
+        await type(control(label), name)
+        await act(async () => {
+            control(label).focus()
+            control(label).blur()
+        })
+    }
+
+    it('is not one the project keeps where it keeps it for another connection', async () => {
+        const other = '22222222-2222-4222-8222-222222222222'
+        server.projectSecrets = {
+            items: [{ ...VALUE, connectionId: other }],
+            connections: [HOOKS, { ...HOOKS, id: other, name: 'Other chat' }],
+            places: []
+        }
+        await adding()
+        await enter('TEAM_HOOK')
+
+        expect(said()).toContain('No webhook URL is kept under this name yet.')
+        expect(suggested()).not.toContain('TEAM_HOOK')
+    })
+
+    it('is said once the name is finished, and in a place that was there before it', async () => {
+        keeping()
+        await adding()
+        const region = dialog()?.querySelector('[role="status"]')
+
+        expect(region?.textContent).toBe('')
+        await type(control(NAME), 'N')
+        expect(said()).toBe('')
+        await enter('NEW_HOOK')
+        expect(said()).toContain('No webhook URL is kept under this name yet.')
+        expect(dialog()?.querySelector('[role="status"]')).toBe(region)
+        await type(control(NAME), 'NEW_HOOK_2')
+        expect(said()).toBe('')
+    })
+
+    it.each(['Add the channel', 'Cancel'])('leaves the focus in the box when %s is pressed', async (name) => {
+        keeping()
+        await adding()
+        const press = new MouseEvent('mousedown', { bubbles: true, cancelable: true })
+
+        button(name)?.dispatchEvent(press)
+
+        expect(press.defaultPrevented).toBe(true)
+    })
+
+    it('is said to lead nowhere through a connection that is turned off', async () => {
+        keeping()
+        await open(withChannels([]), [{ ...chat, status: 'disabled' }])
+        await click('Add a channel')
+        await choose('Connection', chatId)
+        await pick('Through an incoming webhook')
+        await settle()
+        await enter('TEAM_HOOK')
+
+        expect(said()).toBe(
+            'This project keeps a webhook URL under this name. Acme Chat is turned off, so no card is sent through it until it is turned on again.'
+        )
+    })
+
+    it('is suggested by the names the connection and the project keep', async () => {
+        keeping()
+        await adding()
+
+        expect(suggested()).toEqual(['RELEASE_HOOK_URL', 'TEAM_HOOK'])
+        expect(said()).toBe('')
+    })
+
+    it.each<[string, string, string]>([
+        ['the project', 'TEAM_HOOK', 'This project keeps a webhook URL under this name.'],
+        ['the connection', 'RELEASE_HOOK_URL', 'Acme Chat keeps a webhook URL under this name.']
+    ])('is said to be kept by %s', async (_, name, words) => {
+        keeping()
+        await adding()
+        await enter(name)
+
+        expect(said()).toBe(words)
+        expect(link()).toBeNull()
+    })
+
+    it('can be set after: the channel is saved, and the Secrets page linked at the name', async () => {
+        keeping()
+        await adding()
+        await enter(' NEW_HOOK ')
+
+        expect(said()).toContain('No webhook URL is kept under this name yet. You can save the channel now.')
+        expect(said()).toContain('A project admin, or an owner or admin of the organization, sets the URL')
+        expect(link()?.textContent).toBe('Set the URL of NEW_HOOK')
+        expect(link()?.getAttribute('href')).toBe(
+            `/projects/web/configure/variables?secret=NEW_HOOK&connection=${chatId}`
+        )
+        expect(link()?.target).toBe('_blank')
+        await click('Add the channel')
+
+        expect(dialog()).toBeNull()
+        expect(channels()?.[0]?.target).toBe('NEW_HOOK')
+    })
+
+    it('is not spoken of for what is no name, or is a secret of the connector’s own', async () => {
+        keeping()
+        await adding()
+
+        for (const typed of ['new_hook', 'SERVICE_ACCOUNT_KEY']) {
+            await enter(typed)
+            expect(said()).toBe('')
+        }
+    })
+
+    it.each<[string, () => void]>([
+        ['the project may no longer use the connection', () => keeping({ allowed: false })],
+        ['the list does not tell of the connection', () => keeping({ id: 'another' })],
+        ['what projects keep for it is no address', () => keeping({ keeps: 'value' })],
+        ['the person is not told of any', () => (server.projectSecrets = null)]
+    ])('is not spoken of where %s', async (_, given) => {
+        given()
+        await adding()
+        await enter('NEW_HOOK')
+
+        expect(said()).toBe('')
+        expect(link()).toBeNull()
+    })
+
+    it('is not read while the channel posts as the app', async () => {
+        keeping()
+        await open(withChannels([]))
+        await click('Add a channel')
+        await choose('Connection', chatId)
+
+        expect(sent('GET', '/secrets')).toEqual([])
+    })
+
+    it('is said in Thai', async () => {
+        keeping()
+        await chooseLocale('th')
+        await open(withChannels([releases]))
+        await click('แก้ไข Releases')
+        await pick('ผ่าน incoming webhook')
+        await settle()
+        await enter('NEW_HOOK', 'secret ที่เก็บที่อยู่ webhook')
+
+        expect(said()).toContain('ยังไม่มีที่อยู่ webhook เก็บไว้ด้วยชื่อนี้')
+        expect(link()?.textContent).toBe('ตั้งที่อยู่ของ NEW_HOOK')
     })
 })

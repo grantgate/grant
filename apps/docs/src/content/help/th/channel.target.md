@@ -7,9 +7,11 @@ related: [channel.mode, channels]
 
 **ในนามของ Chat app** ใส่ชื่อ space เช่น `spaces/AAAA` จากที่อยู่ของ space ใน Google Chat การทดสอบ Connection จะบอกว่าแอปอยู่ใน space นั้นหรือไม่
 
-**ผ่าน incoming webhook** ใส่ **ชื่อ** ของ secret ใน Connection เช่น `RELEASE_HOOK_URL` ไม่ใช่ URL เพราะใครมี URL ของ webhook ก็โพสต์เข้า space ได้ จึงเก็บไว้กับ secret ของ Connection ซึ่งจะไม่แสดงอีก ต้องเพิ่ม URL ที่นั่นด้วยชื่อนี้ก่อน
+**ผ่าน incoming webhook** ใส่ **ชื่อ** เช่น `RELEASE_HOOK_URL` ไม่ใช่ URL เพราะใครมีที่อยู่ webhook ก็โพสต์เข้า space ได้ จึงเก็บเป็น secret ซึ่งจะไม่แสดงอีก
 
-ชื่อ secret ใช้ตัวพิมพ์ใหญ่ ตัวเลข และ `_` โดยขึ้นต้นด้วยตัวอักษร
+ที่อยู่ webhook เก็บด้วยชื่อนี้ได้ที่โปรเจกต์ในหน้า Secret หรือที่ secret ของ Connection ถ้ามีทั้งสองที่จะใช้ของโปรเจกต์ก่อน บันทึก Channel ก่อนตั้งที่อยู่ได้
+
+ชื่อใช้ตัวพิมพ์ใหญ่ ตัวเลข และ `_` โดยขึ้นต้นด้วยตัวอักษร
 
 **ตัวอย่าง:**
 

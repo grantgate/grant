@@ -16,7 +16,7 @@ export interface State {
     refused?: boolean
     /** A member of a second organization too. */
     second?: boolean
-    /** Of the webhook URL a channel posts to: the project keeps none, or a builder is looking. */
+    /** Of the webhook URL a channel posts to: nobody keeps one, or a builder is looking. */
     hook?: 'unkept' | 'builder'
 }
 

@@ -4,12 +4,12 @@
 
 import { Note } from '@grantgate/ui'
 import { useQuery } from '@tanstack/react-query'
-import { Link } from '@tanstack/react-router'
-import { useMemo, useState } from 'react'
+import { Link, useSearch } from '@tanstack/react-router'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ApiError, type ProjectSecretsView } from '../api.ts'
 import { HelpButton } from '../help-button.tsx'
-import { heldBy, type NamedSecret, type SecretReader, secretUses } from '../secret-facts.ts'
+import { heldBy, type NamedSecret, readAskedSecret, type SecretReader, secretUses } from '../secret-facts.ts'
 import { ErrorNote } from '../ui.tsx'
 import { useBuilder } from './configure.tsx'
 import { useFocusNext } from './order-buttons.tsx'
@@ -43,10 +43,13 @@ export function ProjectSecrets() {
         setDrawn((times) => times + 1)
     }
     const refresh = async () => (await values.refetch()).data
+    // The one a link came for, which a channel not saved yet may be the only one to name.
+    const asked = readAskedSecret(useSearch({ strict: false }))
     // A value kept under a name the draft does not name is listed too, so that it can be seen and deleted.
     const secrets: NamedSecret[] = [
         ...named,
-        ...[...new Set(view?.items.map((value) => value.name))]
+        ...[...new Set([...(view?.items.map((value) => value.name) ?? []), asked.secret])]
+            .filter((name) => name !== undefined)
             .filter((name) => !named.some((secret) => secret.name === name))
             .map((name) => ({ name, listed: false, description: '', readers: [] }))
     ]
@@ -94,6 +97,9 @@ export function ProjectSecrets() {
                                 unsure={unread.length > 0}
                                 connections={connections.data}
                                 view={view}
+                                {...(asked.secret === secret.name && {
+                                    asked: { connection: asked.connection }
+                                })}
                                 refresh={refresh}
                                 back={back}
                             />
@@ -117,6 +123,7 @@ function Row({
     unsure,
     connections,
     view,
+    asked,
     refresh,
     back
 }: {
@@ -126,22 +133,32 @@ function Row({
     unsure: boolean
     connections: Parameters<typeof heldBy>[1]
     view: ProjectSecretsView | undefined
+    /** A link came for this one. */
+    asked?: { connection: string | undefined }
     refresh: () => Promise<ProjectSecretsView | undefined>
     back: (target: () => HTMLElement | null) => void
 }) {
     const { t } = useTranslation('build')
+    const heading = useRef<HTMLHeadingElement>(null)
+    // Once what is kept is read, so that what the link came for is on the page.
+    const arrived = asked !== undefined && view !== undefined
+
+    useEffect(() => {
+        if (arrived) heading.current?.focus()
+    }, [arrived])
     // Where a value can be kept: the connections it is read through, and those one is kept for.
     const through = new Set([
         ...secret.readers.map((reader) => reader.connection.toLowerCase()),
         ...(view?.items.filter((value) => value.name === secret.name).map((value) => value.connectionId) ??
-            [])
+            []),
+        ...(asked?.connection ? [asked.connection.toLowerCase()] : [])
     ])
     const offered = view?.connections.filter((connection) => through.has(connection.id)) ?? []
 
     return (
         <>
             <div className="varrow__name">
-                <h3>
+                <h3 ref={heading} tabIndex={-1}>
                     <code>{secret.name}</code>
                 </h3>
             </div>
@@ -160,9 +177,13 @@ function Row({
                             }
                             view={view}
                             refresh={refresh}
-                            read={secret.readers.some(
-                                (reader) => reader.connection.toLowerCase() === connection.id
-                            )}
+                            // A link's row stays, with its button, whatever is deleted from it.
+                            read={
+                                asked?.connection?.toLowerCase() === connection.id ||
+                                secret.readers.some(
+                                    (reader) => reader.connection.toLowerCase() === connection.id
+                                )
+                            }
                             back={back}
                         />
                     ))}

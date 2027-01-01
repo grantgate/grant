@@ -7,7 +7,7 @@ related: [channel.mode, channel.target]
 
 ตั้งค่าได้สองแบบ
 
-**incoming webhook อย่างเดียว** ไม่ต้องตั้งค่าและไม่ต้องมี key เพิ่ม URL ของ webhook ของแต่ละ space เป็น secret ด้วยชื่อที่ Channel ระบุ Connection จะขึ้นว่า **ทำงานได้ แต่มีปัญหา** เพราะส่วนที่ขาดใช้กับปุ่มและการตอบกลับเท่านั้น
+**incoming webhook อย่างเดียว** ไม่ต้องตั้งค่าและไม่ต้องมี key เพิ่ม URL ของ webhook ของแต่ละ space เป็น secret ด้วยชื่อที่ Channel ระบุ Connection จะขึ้นว่า **ทำงานได้ แต่มีปัญหา** เพราะส่วนที่ขาดใช้กับปุ่มและการตอบกลับเท่านั้น โปรเจกต์เก็บที่อยู่ webhook ของตัวเองด้วยชื่อแบบนี้ในหน้า Secret ได้ด้วย และจะใช้ของโปรเจกต์ก่อนของ Connection
 
 **Chat app** ต้องมี Google Chat app ที่ตั้งค่าไว้ใน Google Cloud แล้ว
 

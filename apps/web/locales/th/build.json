@@ -1797,7 +1797,7 @@
             "secret": "ที่อยู่ webhook ใน secret {name}",
             "noButtons": "webhook รับการกดปุ่มไม่ได้ การ์ดจึงไม่มีปุ่มที่สั่งงาน",
             "aUrl": "URL",
-            "url": "นี่คือ URL และที่อยู่ webhook มี key อยู่ในตัว ให้เก็บไว้ในชื่อหนึ่ง ที่หน้า Secrets ของโปรเจกต์นี้หรือที่ Connection แล้วเขียนชื่อนั้นที่นี่"
+            "url": "นี่คือ URL และที่อยู่ webhook มี key อยู่ในตัว ให้ใส่ชื่อ เช่น RELEASE_HOOK_URL ที่นี่ แล้วเก็บที่อยู่ webhook ด้วยชื่อนั้น ในหน้า Secret หรือใน secret ของ Connection"
         },
         "reach": {
             "unsent": "Grant ยังโพสต์ไปที่ {kind} ไม่ได้ จึงไม่มีอะไรไปถึง Channel นี้",
@@ -1848,7 +1848,12 @@
             "space": "Space",
             "spaceHelp": "ชื่อของ space เช่น spaces/AAAA ดูได้จากที่อยู่ของ space ใน Google Chat การทดสอบ Connection จะแสดง space ที่ app อยู่",
             "secret": "secret ที่เก็บที่อยู่ webhook",
-            "secretHelp": "เพิ่ม URL ไว้ใน secret ของ Connection ด้วยชื่อเช่น RELEASE_HOOK_URL แล้วเขียนชื่อนั้นที่นี่ ห้ามเขียนตัว URL ที่นี่",
+            "secretHelp": "ใส่ชื่อ เช่น RELEASE_HOOK_URL ห้ามเขียนตัวที่อยู่ webhook ที่นี่ ที่อยู่ webhook เก็บด้วยชื่อนี้ได้สองที่ คือหน้า Secret ของโปรเจกต์ หรือ secret ของ Connection",
+            "keptHere": "โปรเจกต์นี้เก็บที่อยู่ webhook ไว้ด้วยชื่อนี้",
+            "keptThere": "{connection} เก็บที่อยู่ webhook ไว้ด้วยชื่อนี้",
+            "keptNowhere": "ยังไม่มีที่อยู่ webhook เก็บไว้ด้วยชื่อนี้ บันทึก Channel ตอนนี้ได้เลย ผู้ที่ตั้งที่อยู่ในหน้า Secret ได้คือผู้ดูแลโปรเจกต์ หรือเจ้าของหรือผู้ดูแลองค์กร",
+            "openSecret": "ตั้งที่อยู่ของ {name}",
+            "off": "{connection} ถูกปิดไว้ จึงไม่มีการ์ดส่งผ่านจนกว่าจะเปิดใช้อีกครั้ง",
             "address": "ปลายทาง",
             "target": {
                 "give": "ระบุปลายทางที่จะโพสต์",

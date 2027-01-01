@@ -535,6 +535,16 @@ export const builderArea: Area = {
             after: 'dialog[open] input',
             only: 'wide'
         },
+        {
+            // A name no one keeps a webhook URL under: said in the form, with the way to where it is set.
+            name: 'channels webhook unkept',
+            path: '/projects/shop/configure/channels',
+            state: { hook: 'unkept' },
+            ready: has('Team chat'),
+            act: opens('main .ledger .edits >> nth=0'),
+            after: 'dialog[open] [role="status"] a',
+            only: 'wide'
+        },
         { name: 'variables', path: '/projects/shop/configure/variables', ready: has('TEAM_HOOK') },
         {
             name: 'variables secret',
@@ -574,6 +584,11 @@ export const builderArea: Area = {
             name: 'variables webhook builder',
             path: '/projects/shop/configure/variables',
             state: { hook: 'builder' },
+            ready: has('Team chat')
+        },
+        {
+            name: 'variables webhook linked',
+            path: `/projects/shop/configure/variables?secret=NEW_HOOK&connection=${CHAT}`,
             ready: has('Team chat')
         },
         {

@@ -245,6 +245,7 @@ export const server = {
     projectSecrets: null as ProjectSecretsView | null,
     /** Reading the list fails (503), as after a change that was saved. */
     projectSecretsDown: false,
+    holdProjectSecrets: null as Promise<void> | null,
     /** What the next change of a project's secret answers instead, once. */
     projectSecretProblem: null as Problem | null,
     /** Reads of the connections, of one of them, or of the connector kinds, fail (503). */
@@ -407,9 +408,12 @@ function projectSecrets(url: string, method: string) {
         return json(403, { code: 'auth.forbidden', detail: 'Only those who may write secrets see them.' })
     }
     if (method === 'GET') {
-        return server.projectSecretsDown
-            ? json(503, { code: 'unavailable', detail: 'The secrets could not be read.' })
-            : json(200, view)
+        const answer = () =>
+            server.projectSecretsDown
+                ? json(503, { code: 'unavailable', detail: 'The secrets could not be read.' })
+                : json(200, view)
+
+        return server.holdProjectSecrets ? server.holdProjectSecrets.then(answer) : answer()
     }
 
     const problem = server.projectSecretProblem
@@ -1786,6 +1790,7 @@ export function scriptedPages() {
             holdConnectionWrite: null,
             projectSecrets: null,
             projectSecretsDown: false,
+            holdProjectSecrets: null,
             projectSecretProblem: null,
             connectionsDown: false,
             connectionReadDown: false,

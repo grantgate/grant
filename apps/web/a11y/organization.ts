@@ -200,7 +200,9 @@ export const organizationArea: Area = {
             ]),
             nextCursor: null
         })),
-        endpoint('GET', 'connections', connectionList, (state) => ({ items: some(state, [http, chat]) })),
+        endpoint('GET', 'connections', connectionList, (state) => ({
+            items: some(state, [http, state.hook === 'unkept' ? { ...chat, secrets: [] } : chat])
+        })),
         endpoint('GET', `connections/${HTTP}`, connection, () => http),
         endpoint('PATCH', `connections/${HTTP}`, connection, () =>
             refused(409, 'connection.limits_stop_uses', {

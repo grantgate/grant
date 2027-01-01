@@ -47,6 +47,7 @@ import { Setup } from './pages/setup.tsx'
 import { Tokens } from './pages/tokens.tsx'
 import { createQueryClient } from './query-client.ts'
 import { parsePlainSearch, stringifyPlainSearch } from './search-params.ts'
+import { readAskedSecret } from './secret-facts.ts'
 import { Frame } from './shell.tsx'
 import { followOtherTabs } from './theme.ts'
 import './styles.css'
@@ -183,6 +184,7 @@ const cardsRoute = createRoute({
 const variablesRoute = createRoute({
     getParentRoute: () => configureRoute,
     path: 'variables',
+    validateSearch: readAskedSecret,
     component: VariablesPage
 })
 const exportRoute = createRoute({

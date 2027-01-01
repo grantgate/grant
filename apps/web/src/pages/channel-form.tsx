@@ -2,10 +2,11 @@
 // A channel being added or changed (04 §13.1): its name, the connection it posts through, where it posts and
 // how its cards are written. The draft gets it on Save.
 
-import { postsToWebhook } from '@grantgate/config-model'
+import { postsToWebhook, VAR_NAME } from '@grantgate/config-model'
 import { Button, ErrorIcon, Field } from '@grantgate/ui'
+import { useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
-import { type FormEvent, useId, useState } from 'react'
+import { type FormEvent, type MouseEvent, useId, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { ConnectionView } from '../api.ts'
 import { type Held, heldOf, type Mode, targetProblem } from '../channel-edits.ts'
@@ -16,8 +17,10 @@ import type { Located } from '../draft-issues.ts'
 import type { DraftWord } from '../draft-saver.ts'
 import { asWritten, type Item, textOf } from '../environment-facts.ts'
 import { HelpBox } from '../help-button.tsx'
+import { useBuilder } from './configure.tsx'
 import { Labelled } from './labelled.tsx'
 import { Problems } from './problems.tsx'
+import { secretsKey } from './secret-values.tsx'
 import { TimeZone } from './time-zone.tsx'
 import { Ways } from './ways.tsx'
 
@@ -108,6 +111,39 @@ export function ChannelForm({
     const fields = ['name', 'connection', 'mode', 'target', 'locale', 'timezone']
     const rest = found.filter((issue) => !fields.includes(String(issue.at[2])))
     const webhook = postsToWebhook(held)
+    const { project, organization, client, stopped } = useBuilder()
+    // Never a value: which names this project keeps a webhook URL under.
+    const values = useQuery({
+        queryKey: secretsKey(organization, project),
+        queryFn: () => client.projectSecrets(project),
+        enabled: webhook && !stopped
+    })
+    // Nothing is said of a connection the list does not tell to keep addresses of projects.
+    const keeper = values.data?.connections.find((each) => each.id === row?.id && each.keeps === 'address')
+    const ours =
+        values.data?.items.flatMap((each) => (each.connectionId === keeper?.id ? [each.name] : [])) ?? []
+    const suggested = [...new Set([...(row?.secrets.map((each) => each.name) ?? []), ...ours])].filter(
+        (name) => name !== KEY_SECRET
+    )
+    // What is said of a name is said once it is finished, not of each letter on the way to it.
+    const [finished, setFinished] = useState(opened.target)
+    const under = held.target.trim()
+    const keptAt =
+        !webhook ||
+        held.target !== finished ||
+        !keeper?.allowed ||
+        !VAR_NAME.test(under) ||
+        under === KEY_SECRET
+            ? undefined
+            : ours.includes(under)
+              ? 'keptHere'
+              : keeper.secrets.includes(under)
+                ? 'keptThere'
+                : 'keptNowhere'
+
+    // Pressing these leaves the focus where it is: what is said on leaving the name would otherwise move
+    // them from under the pointer before the press is done.
+    const stay = (event: MouseEvent) => event.preventDefault()
 
     const save = (event: FormEvent) => {
         event.preventDefault()
@@ -129,8 +165,10 @@ export function ChannelForm({
             onClose={onClose}
             actions={
                 <>
-                    <Button onClick={onClose}>{t('channels.form.cancel')}</Button>
-                    <Button type="submit" form={form} variant="main">
+                    <Button onClick={onClose} onMouseDown={stay}>
+                        {t('channels.form.cancel')}
+                    </Button>
+                    <Button type="submit" form={form} variant="main" onMouseDown={stay}>
                         {channel ? t('channels.form.save') : t('channels.form.add')}
                     </Button>
                 </>
@@ -241,18 +279,42 @@ export function ChannelForm({
                                 placeholder={hidden ? t('channels.target.aUrl') : undefined}
                                 value={hidden ? '' : held.target}
                                 onChange={(event) => write(event.target.value)}
+                                onBlur={() => setFinished(held.target)}
                             />
                         )}
                     </Labelled>
                 </HelpBox>
                 {webhook && (
                     <datalist id={secrets}>
-                        {row?.secrets
-                            .filter(({ name }) => name !== KEY_SECRET)
-                            .map(({ name }) => (
-                                <option key={name} value={name} />
-                            ))}
+                        {suggested.map((name) => (
+                            <option key={name} value={name} />
+                        ))}
                     </datalist>
+                )}
+                {webhook && (
+                    // Always there, so that a screen reader is told what appears in it.
+                    <p className={keptAt ? 'help' : 'sr-only'} role="status">
+                        {keptAt && t(`channels.form.${keptAt}`, { connection: keeper?.name })}
+                        {keptAt && row?.status === 'disabled' && (
+                            <> {t('channels.form.off', { connection: row.name })}</>
+                        )}
+                        {keptAt === 'keptNowhere' && (
+                            <>
+                                {' '}
+                                <Link
+                                    to="/projects/$project/configure/variables"
+                                    params={{ project }}
+                                    search={{ secret: under, connection: keeper?.id as string }}
+                                    target="_blank"
+                                    rel="noopener"
+                                    className="underline"
+                                >
+                                    {t('channels.form.openSecret', { name: under })}
+                                </Link>{' '}
+                                {t('channels.form.opensTab')}
+                            </>
+                        )}
+                    </p>
                 )}
                 <Labelled label={t('channels.form.language')} found={at('locale')}>
                     {(tied) => (

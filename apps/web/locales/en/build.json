@@ -1755,7 +1755,7 @@
         "hookMissingBoth": "Neither this project nor {connection} keeps a URL under this name, so no card can be sent.",
         "secretsUnread": "Some parts cannot be read, so they may use a secret",
         "tryAgain": "Try again",
-        "placeChannel": "Channel {name}: its webhook address",
+        "placeChannel": "Channel {name}: its webhook URL",
         "listChannels": "The channels",
         "listSecrets": "The list of secrets"
     },
@@ -1797,7 +1797,7 @@
             "secret": "The webhook URL in the secret {name}",
             "noButtons": "A webhook takes no presses: its cards have no buttons that act",
             "aUrl": "A URL",
-            "url": "This is a URL, and a webhook’s URL holds its own key. Put it in the connection’s secrets, and write the secret’s name here."
+            "url": "This is a URL, and a webhook’s URL holds its own key. Write a name here, such as RELEASE_HOOK_URL, and keep the URL under it: on the Secrets page, or in the connection’s secrets."
         },
         "reach": {
             "unsent": "Grant cannot post to {kind} yet, so nothing reaches this channel.",
@@ -1848,7 +1848,12 @@
             "space": "Space",
             "spaceHelp": "Its name, such as spaces/AAAA, from the space’s address in Google Chat. A test of the connection lists the spaces the app is in.",
             "secret": "Secret that holds the webhook URL",
-            "secretHelp": "Add the URL to the connection’s secrets under a name such as RELEASE_HOOK_URL, and write that name here. Never write the URL itself here.",
+            "secretHelp": "A name such as RELEASE_HOOK_URL, never the URL itself. The URL is kept under that name: by this project, on its Secrets page, or by the connection.",
+            "keptHere": "This project keeps a webhook URL under this name.",
+            "keptThere": "{connection} keeps a webhook URL under this name.",
+            "keptNowhere": "No webhook URL is kept under this name yet. You can save the channel now. A project admin, or an owner or admin of the organization, sets the URL on the Secrets page.",
+            "openSecret": "Set the URL of {name}",
+            "off": "{connection} is turned off, so no card is sent through it until it is turned on again.",
             "address": "Target",
             "target": {
                 "give": "Say where it posts.",

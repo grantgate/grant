@@ -140,6 +140,10 @@ Grant is a pre-alpha, self-hosted dashboard for managing releases and deploys on
   of its own, and publishing and approving over the API take `confirmProductionValues`, the code given with
   those warnings. Without it, or once what would be sent has changed, the answer is
   `422 config.unconfirmed_values`. `acknowledgeWarnings` is asked for the other warnings only.
+- A project can keep [webhook URLs of its own](/connectors/google-chat/#webhook-urls) for its channels. Those
+  three warn of a webhook channel that neither the project nor the channel's connection keeps a URL for
+  (`CFG-720`), and one that would newly post to a project's URL while an environment is protected is confirmed
+  as above (`CFG-719`).
 - A connection can be [limited](/connections/) to some projects, or to sending only to protected
   environments. Validating, publishing and approving refuse a configuration that newly names a connection the
   project may not use
@@ -163,7 +167,8 @@ Grant is a pre-alpha, self-hosted dashboard for managing releases and deploys on
   Background jobs check enabled, testable connections about every 15 minutes.
 - Testing a Google Chat connection says what audience the Chat API configuration must give, which spaces the app
   is in, and, of the channels of published projects that are not archived, whether the app is in each space they
-  send to and whether each webhook secret they name holds a webhook URL. A test checks at most 50 spaces and
+  send to and whether each webhook secret they name, the project's own or the connection's, holds a webhook
+  URL. A test checks at most 50 spaces and
   webhooks, and later ones take the rest; it reads at most 500 channels. A space that a slow Google Chat left no
   time for is reported as not checked.
 - Create CI tokens, announce releases from CI, and browse releases in the dashboard. Background jobs send

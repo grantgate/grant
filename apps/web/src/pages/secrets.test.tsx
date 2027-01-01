@@ -5,7 +5,7 @@
 import { parseConfig } from '@grantgate/config-model'
 import { checkConfig } from '@grantgate/core'
 import { act } from 'react'
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import type { ProjectSecretConnection, ProjectSecretsView } from '../api.ts'
 import { starterDocument } from '../draft-data.ts'
 import { keyed } from '../draft-document.ts'
@@ -88,9 +88,7 @@ describe('the secrets a project names', () => {
         expect(row('DEPLOY_KEY')).toContain('Action Deploy: the settings of where it runsKept on Deploy API.')
         expect(row('OLD_KEY')).toContain('Nothing reads it.')
         expect(row('TEAM_HOOK')).toContain('an export does not name it')
-        expect(row('TEAM_HOOK')).toContain(
-            'Channel team: its webhook addressChat keeps no secret of this name'
-        )
+        expect(row('TEAM_HOOK')).toContain('Channel team: its webhook URLChat keeps no secret of this name')
         expect(
             window.document.querySelector(`[data-secret="DEPLOY_KEY"] a[href="/connections/${HTTP}"]`)
         ).not.toBeNull()
@@ -166,7 +164,7 @@ describe('the secrets a project names', () => {
             'TEAM_HOOK'
         ])
         expect(row('DEPLOY_KEY')).toContain('Action Deploy: the settings of where it runs')
-        expect(row('TEAM_HOOK')).toContain('Channel team: its webhook address')
+        expect(row('TEAM_HOOK')).toContain('Channel team: its webhook URL')
         expect(main()).toContain('Some parts cannot be read, so they may use a secret')
         expect(main()).toContain(said)
         expect(row('OLD_KEY')).toContain('Nothing is seen to read it.')
@@ -757,6 +755,91 @@ describe('the webhook URL a project keeps for its channels', () => {
         await open(starter)
 
         expect(row('TEAM_HOOK')).toContain('A webhook URL that no channel of the draft posts to.')
+    })
+
+    const arrive = async (query: string) => {
+        server.draft = draftAt(1, posting)
+        await render(`/projects/web/configure/variables${query}`)
+    }
+    const focused = () => window.document.activeElement?.textContent
+
+    it('is there for a link that names one no saved channel does yet', async () => {
+        connected()
+        offered()
+        await arrive(`?secret=NEW_HOOK&connection=${CHAT}`)
+
+        expect(row('NEW_HOOK')).toContain('A webhook URL that no channel of the draft posts to.')
+        expect(labelled('Set the webhook URL NEW_HOOK for Chat')).not.toBeNull()
+        expect(focused()).toBe('NEW_HOOK')
+    })
+
+    it('is not offered to a builder who comes by the link', async () => {
+        connected()
+        offered({ connections: [{ ...ROOM, change: 'protected' }], places: [] })
+        await arrive(`?secret=NEW_HOOK&connection=${CHAT}`)
+
+        expect(row('NEW_HOOK')).toContain(
+            'Only a project admin, or an owner or admin of the organization, can set or delete it.'
+        )
+        expect(labelled('Set the webhook URL NEW_HOOK for Chat')).toBeNull()
+        expect(focused()).toBe('NEW_HOOK')
+    })
+
+    it('is gone to once what is kept is read', async () => {
+        connected()
+        offered()
+        let release = () => {}
+        server.holdProjectSecrets = new Promise((resolve) => {
+            release = resolve
+        })
+        onTestFinished(() => release())
+        await arrive(`?secret=NEW_HOOK&connection=${CHAT}`)
+
+        expect(focused()).not.toBe('NEW_HOOK')
+        await act(async () => release())
+        await settle()
+
+        expect(focused()).toBe('NEW_HOOK')
+    })
+
+    it('stays, with its button, after what was set from the link is deleted', async () => {
+        connected()
+        offered()
+        await arrive(`?secret=NEW_HOOK&connection=${CHAT}`)
+        await click(labelled('Set the webhook URL NEW_HOOK for Chat'))
+        await type(field(), URL_TYPED)
+        await press('Save')
+        await click(labelled('Delete the webhook URL NEW_HOOK for Chat'))
+        await click(inDialog('Delete the webhook URL'))
+
+        expect(window.document.activeElement).toBe(labelled('Set the webhook URL NEW_HOOK for Chat'))
+    })
+
+    it('offers the connection a link names in capitals too', async () => {
+        const id = 'abcdef00-3333-4333-8333-abcdefabcdef'
+        server.connections = [connectionAt({ id, kind: 'google_chat', name: 'Chat', secrets: kept() })]
+        offered({ connections: [{ ...ROOM, id }], places: [] })
+        await arrive(`?secret=NEW_HOOK&connection=${id.toUpperCase()}`)
+
+        expect(labelled('Set the webhook URL NEW_HOOK for Chat')).not.toBeNull()
+    })
+
+    it('is gone to by a link where it is listed already', async () => {
+        connected()
+        offered()
+        await arrive(`?secret=TEAM_HOOK&connection=${CHAT}`)
+
+        expect(rows().filter((each) => each.getAttribute('data-secret') === 'TEAM_HOOK')).toHaveLength(1)
+        expect(focused()).toBe('TEAM_HOOK')
+    })
+
+    it('is not made up from a link that names no such thing', async () => {
+        connected()
+        offered()
+        await arrive('?secret=not%20a%20name&connection=nothing')
+
+        expect(rows().map((each) => each.getAttribute('data-secret'))).toEqual(['TEAM_HOOK'])
+        expect(focused()).not.toBe('TEAM_HOOK')
     })
 
     it('is said in Thai', async () => {
