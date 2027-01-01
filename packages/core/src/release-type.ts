@@ -76,7 +76,7 @@ export interface TagInput {
 export type TypeMatch =
     | { ok: true; type: ReleaseType; version: ReleaseVersion }
     /** Too long, or has control characters. */
-    | { ok: false; reason: 'invalid_tag'; message: string }
+    | { ok: false; reason: 'invalid_tag'; fault: 'long' | 'spaces' | 'unsafe'; message: string }
     /** `typeId` names no release type. */
     | { ok: false; reason: 'unknown_type'; typeId: string }
     /** No release type (or not the named one) takes releases from this source. */
@@ -292,18 +292,29 @@ export function matchReleaseType(releaseTypes: readonly ReleaseType[], input: Ta
     const { tag, typeId } = input
 
     if (tag.length > MAX_TAG_LENGTH) {
-        return { ok: false, reason: 'invalid_tag', message: `is longer than ${MAX_TAG_LENGTH} characters` }
+        return {
+            ok: false,
+            reason: 'invalid_tag',
+            fault: 'long',
+            message: `is longer than ${MAX_TAG_LENGTH} characters`
+        }
     }
 
     if (tag !== tag.trim()) {
         // A tag is the release's identity: `v1.2.3 ` must not become a second release next to `v1.2.3`.
-        return { ok: false, reason: 'invalid_tag', message: 'has spaces at its start or end' }
+        return {
+            ok: false,
+            reason: 'invalid_tag',
+            fault: 'spaces',
+            message: 'has spaces at its start or end'
+        }
     }
 
     if (tag === '' || hasUnsafeChars(tag)) {
         return {
             ok: false,
             reason: 'invalid_tag',
+            fault: 'unsafe',
             message: 'is empty, or has control characters or broken Unicode'
         }
     }
@@ -411,38 +422,58 @@ interface Unfit {
     message: string
     /** The warning of a default that does not fit. */
     ofDefault: () => Omit<FieldIssue, 'field'>
+    /** What names the refusal of a value that was sent. */
+    sent: (label: string, message: string) => Words
 }
 
 /** A default renders as a text, so what only another value can be refused for has no words to name it by. */
-const unfit = (message: string, named?: (ofDefault: string) => Omit<FieldIssue, 'field'>): Unfit => {
+const unfit = (
+    message: string,
+    sent: Unfit['sent'],
+    named?: (ofDefault: string) => Omit<FieldIssue, 'field'>
+): Unfit => {
     const whole = `default ${message}`
 
-    return { message, ofDefault: () => named?.(whole) ?? { message: whole } }
+    return { message, sent, ofDefault: () => named?.(whole) ?? { message: whole } }
 }
+
+/** A refusal of a sent value that says nothing but the field's label. */
+const plain =
+    (
+        id: `release.field_invalid.${'text' | 'unsafe' | 'url' | 'number' | 'image_ref' | 'json_unsafe' | 'datetime'}`
+    ) =>
+    (label: string, message: string) =>
+        said(id, { params: { label }, message }).words
 
 /** The value as the field's type stores it, or a message saying what is wrong with it. */
 function coerce(def: FieldDef, value: unknown): { value: FieldValue } | Unfit {
     switch (def.type) {
         case 'text':
             if (typeof value !== 'string' && typeof value !== 'number' && typeof value !== 'boolean') {
-                return unfit('must be text')
+                return unfit('must be text', plain('release.field_invalid.text'))
             }
 
             if (String(value).length > MAX_TEXT) {
-                return unfit(`must be at most ${MAX_TEXT} characters`, (message) =>
-                    said('release.default_unfit.long', { params: { max: MAX_TEXT }, message })
+                return unfit(
+                    `must be at most ${MAX_TEXT} characters`,
+                    (label, message) =>
+                        said('release.field_invalid.long', { params: { label, max: MAX_TEXT }, message })
+                            .words,
+                    (message) => said('release.default_unfit.long', { params: { max: MAX_TEXT }, message })
                 )
             }
 
             return hasUnsafeChars(String(value), true)
-                ? unfit('must not contain control characters or broken Unicode', (message) =>
-                      said('release.default_unfit.unsafe', { message })
+                ? unfit(
+                      'must not contain control characters or broken Unicode',
+                      plain('release.field_invalid.unsafe'),
+                      (message) => said('release.default_unfit.unsafe', { message })
                   )
                 : { value: String(value) }
         case 'url':
             return typeof value === 'string' && isHttpsUrl(value)
                 ? { value }
-                : unfit('must be an https:// URL', (message) =>
+                : unfit('must be an https:// URL', plain('release.field_invalid.url'), (message) =>
                       said('release.default_unfit.url', { message })
                   )
         case 'number': {
@@ -456,13 +487,25 @@ function coerce(def: FieldDef, value: unknown): { value: FieldValue } | Unfit {
 
             return typeof number === 'number' && Number.isFinite(number)
                 ? { value: number }
-                : unfit('must be a number', (message) => said('release.default_unfit.number', { message }))
+                : unfit('must be a number', plain('release.field_invalid.number'), (message) =>
+                      said('release.default_unfit.number', { message })
+                  )
         }
         case 'enum':
             return typeof value === 'string' && (def.options ?? []).includes(value)
                 ? { value }
-                : unfit(`must be one of ${(def.options ?? []).join(', ')}`, (message) =>
-                      said('release.default_unfit.enum', { params: { options: def.options ?? [] }, message })
+                : unfit(
+                      `must be one of ${(def.options ?? []).join(', ')}`,
+                      (label, message) =>
+                          said('release.field_invalid.enum', {
+                              params: { label, options: def.options ?? [] },
+                              message
+                          }).words,
+                      (message) =>
+                          said('release.default_unfit.enum', {
+                              params: { options: def.options ?? [] },
+                              message
+                          })
                   )
         case 'image_ref':
             // Grant's own pattern, which is no part of what a config comes to.
@@ -472,27 +515,44 @@ function coerce(def: FieldDef, value: unknown): { value: FieldValue } | Unfit {
                 ? { value }
                 : unfit(
                       'must be an image reference such as registry.example.com/acme/web:v1.4.2, acme/web@sha256:… or acme/web:v1.4.2: a name in lowercase, with a tag, a digest or both',
+                      plain('release.field_invalid.image_ref'),
                       (message) => said('release.default_unfit.image_ref', { message })
                   )
         case 'json': {
             // Before anything recursive (stringify, the checks below, canonicalJson later) walks it.
             if (deeperThan(value, MAX_JSON_DEPTH)) {
-                return unfit(`must be JSON nested at most ${MAX_JSON_DEPTH} levels deep`)
+                return unfit(
+                    `must be JSON nested at most ${MAX_JSON_DEPTH} levels deep`,
+                    (label, message) =>
+                        said('release.field_invalid.json_depth', {
+                            params: { label, depth: MAX_JSON_DEPTH },
+                            message
+                        }).words
+                )
             }
 
             const text = JSON.stringify(value)
 
             if (text === undefined || text.length > MAX_JSON) {
-                return unfit(`must be JSON of at most ${MAX_JSON / 1024} KB`, (message) =>
-                    said('release.default_unfit.json_size', { params: { kb: MAX_JSON / 1024 }, message })
+                return unfit(
+                    `must be JSON of at most ${MAX_JSON / 1024} KB`,
+                    (label, message) =>
+                        said('release.field_invalid.json_size', {
+                            params: { label, kb: MAX_JSON / 1024 },
+                            message
+                        }).words,
+                    (message) =>
+                        said('release.default_unfit.json_size', { params: { kb: MAX_JSON / 1024 }, message })
                 )
             }
 
             const json = JSON.parse(text) as FieldValue
 
             return unsafeJson(json)
-                ? unfit('must not contain the character U+0000 or broken Unicode', (message) =>
-                      said('release.default_unfit.json_unsafe', { message })
+                ? unfit(
+                      'must not contain the character U+0000 or broken Unicode',
+                      plain('release.field_invalid.json_unsafe'),
+                      (message) => said('release.default_unfit.json_unsafe', { message })
                   )
                 : { value: json }
         }
@@ -502,8 +562,10 @@ function coerce(def: FieldDef, value: unknown): { value: FieldValue } | Unfit {
 
             return instant
                 ? { value: instant.toISOString() }
-                : unfit('must be an RFC 3339 time with Z or an offset', (message) =>
-                      said('release.default_unfit.datetime', { message })
+                : unfit(
+                      'must be an RFC 3339 time with Z or an offset',
+                      plain('release.field_invalid.datetime'),
+                      (message) => said('release.default_unfit.datetime', { message })
                   )
         }
     }
@@ -602,7 +664,9 @@ export function resolveFields(
         if (!('message' in result)) {
             out.fields[def.key] = result.value
         } else if (given) {
-            out.issues.push({ field: def.key, message: `${def.label} ${result.message}` })
+            const message = `${def.label} ${result.message}`
+
+            out.issues.push({ field: def.key, message, words: result.sent(def.label, message) })
         } else {
             // Only what the caller sent can refuse the announce; a default that does not fit is left out.
             out.warnings.push({ field: def.key, ...result.ofDefault() })

@@ -4328,6 +4328,192 @@
         },
         "field_unknown": {
             "message": "{field} ไม่ใช่ field ของ Release type นี้ จึงไม่ได้ใช้"
+        },
+        "invalid_tag": {
+            "long": {
+                "message": "Tag ยาวเกิน {max} อักขระ"
+            },
+            "spaces": {
+                "message": "Tag มีช่องว่างที่ต้นหรือท้าย"
+            },
+            "unsafe": {
+                "message": "Tag ว่าง หรือมีอักขระควบคุมหรือ Unicode ที่เสีย"
+            },
+            "send": {
+                "hint": "ส่ง Tag ให้ตรงกับใน repository ทุกตัวอักษร"
+            }
+        },
+        "unknown_type": {
+            "message": "โปรเจกต์นี้ไม่มี Release type {type}"
+        },
+        "unknown_type_fix": {
+            "hint": "ใช้ id ของ Release type จากการตั้งค่าโปรเจกต์ หรือไม่ต้องระบุ type"
+        },
+        "source_not_accepted": {
+            "type": {
+                "message": "Release type {type} ไม่รับ Release {sender, select, manual {ที่สร้างเอง} other {ที่แจ้งผ่าน API}}"
+            },
+            "any": {
+                "message": "ไม่มี Release type ในโปรเจกต์นี้ที่รับ Release {sender, select, manual {ที่สร้างเอง} other {ที่แจ้งผ่าน API}}"
+            }
+        },
+        "source_hint": {
+            "narrowed": {
+                "hint": "ลบ {fields} ออกจาก source `{sender}` ของ Release type {type} แล้ว Publish เพราะ Release {sender, select, manual {ที่สร้างเอง} other {ที่แจ้งผ่าน API}} ไม่ระบุ repository หรือ workflow"
+            },
+            "choose": {
+                "hint": "เลือก Release type ที่อยากให้รับเพียงหนึ่งรายการต่อไปนี้ แล้วลบสิ่งที่ระบุไว้ใน source `{sender, select, manual {manual} other {api}}` ของรายการนั้นออก:"
+            },
+            "choice": {
+                "hint": "({type}: {fields})"
+            },
+            "publish": {
+                "hint": "แล้ว Publish เพราะ Release {sender, select, manual {ที่สร้างเอง} other {ที่แจ้งผ่าน API}} ไม่ระบุ repository หรือ workflow"
+            },
+            "offered": {
+                "hint": "Release type ที่รับจาก {sender, select, manual {`api`} other {`manual`}}: {types} ให้ส่งทางนั้น หรือเพิ่ม source `{sender}` ที่ไม่ระบุ `source` หรือ `workflow` ใน detection sources ของ Release type"
+            },
+            "add": {
+                "hint": "เพิ่ม source `{sender, select, manual {manual} other {api}}` ที่ไม่ระบุ `source` หรือ `workflow` ใน detection sources ของ Release type"
+            }
+        },
+        "no_matching_type": {
+            "type": {
+                "message": "{tag} ไม่ตรงกับ tag pattern ของ Release type {type}"
+            },
+            "any": {
+                "message": "{tag} ไม่ตรงกับ Release type ไหนที่รับ Release {sender, select, manual {ที่สร้างเอง} other {ที่แจ้งผ่าน API}}"
+            },
+            "expected": {
+                "hint": "ใช้ Tag ที่ตรงกับรูปแบบใดก็ได้ต่อไปนี้: {patterns}"
+            }
+        },
+        "branch_not_allowed": {
+            "message": "{tag} บิลด์จาก branch {branch} ซึ่ง Release type ของ Tag นี้ไม่รับ"
+        },
+        "branch_not_allowed_fix": {
+            "hint": "บิลด์จาก branch ที่รับ ({branches}) หรือเพิ่ม branch นี้ใน Release type"
+        },
+        "version_unreadable": {
+            "message": "{tag} ตรงกับ Release type {types} แต่อ่านเวอร์ชันจาก Tag ไม่ได้"
+        },
+        "version_unreadable_fix": {
+            "hint": "ใส่เวอร์ชันใน Tag ตามที่ version scheme ของ Release type อ่าน หรือเปลี่ยน scheme"
+        },
+        "ambiguous_type": {
+            "message": "{tag} ตรงกับ Release type มากกว่าหนึ่ง: {types}"
+        },
+        "ambiguous_type_fix": {
+            "hint": "แก้ tag pattern ของ Release type เหล่านี้ไม่ให้ซ้อนกัน หรือระบุ type"
+        },
+        "invalid_pattern_fix": {
+            "hint": "แก้ส่วนที่บอกไว้ในการตั้งค่า Release type แล้ว Publish"
+        },
+        "invalid_ref": {
+            "message": "ref ต้องยาวไม่เกิน {max} อักขระ และต้องไม่มีอักขระควบคุมหรือ Unicode ที่เสีย"
+        },
+        "invalid_ref_fix": {
+            "hint": "ส่ง branch หรือ Tag ที่ใช้บิลด์ Release นี้ เช่น refs/heads/main"
+        },
+        "invalid_commit": {
+            "message": "{commit} ไม่ใช่ commit SHA"
+        },
+        "invalid_commit_fix": {
+            "hint": "ส่ง SHA เลขฐานสิบหกของ commit ที่ใช้บิลด์ จะเต็มหรือย่อก็ได้"
+        },
+        "invalid_url": {
+            "message": "URL ของ Release ต้องเป็น https://"
+        },
+        "invalid_url_fix": {
+            "hint": "ส่งลิงก์ของหน้า Release หรือหน้าบิลด์ หรือเว้นว่างไว้"
+        },
+        "invalid_fields_fix": {
+            "hint": "แก้ค่าของ field แล้ว{by, select, hand {สร้าง Release อีกครั้ง} other {แจ้ง Release อีกครั้ง}}"
+        },
+        "missing_fields": {
+            "message": "ยังไม่ได้ใส่ field ที่ต้องกรอก: {fields}"
+        },
+        "missing_fields_fill": {
+            "hint": "กรอก {fields} แล้วสร้าง Release อีกครั้ง"
+        },
+        "exists": {
+            "message": "{tag} เป็น Release ของ {type} อยู่แล้ว สถานะ{status, select, building {กำลังบิลด์} ready {พร้อม} failed {บิลด์ล้มเหลว} superseded {มีรุ่นใหม่แทนแล้ว} withdrawn {ถอนออกแล้ว} other {{status}}}"
+        },
+        "exists_by_hand": {
+            "hint": "Release สร้างได้ครั้งเดียว ถ้าจะบิลด์อีกรอบให้ติด Tag เวอร์ชันใหม่"
+        },
+        "exists_announced": {
+            "hint": "CI เป็นคนแจ้ง Release นี้ จึงให้ CI กำหนดต่อ ถ้าจะบิลด์อีกรอบให้ติด Tag เวอร์ชันใหม่"
+        },
+        "withdrawn": {
+            "message": "{tag} ถูกถอนออกแล้ว แจ้งซ้ำไม่ได้"
+        },
+        "withdrawn_fix": {
+            "hint": "ติด Tag เวอร์ชันใหม่แทน"
+        },
+        "reannounce_rejected": {
+            "message": "{tag} ถูกแจ้งไว้แล้วด้วย commit field ผู้เขียน หรือรายการ change ที่ต่างออกไป"
+        },
+        "reannounce_rejected_fix": {
+            "hint": "Release type นี้ไม่รับการแจ้งซ้ำ ให้ติด Tag เวอร์ชันใหม่"
+        },
+        "contended": {
+            "message": "มีหลายคำขอแจ้ง {tag} พร้อมกัน"
+        },
+        "contended_fix": {
+            "hint": "ลองใหม่ในอีกไม่กี่วินาที"
+        },
+        "ignored": {
+            "other_commit": {
+                "message": "ไม่ได้ใช้ผล failed เพราะเป็นของ commit {commit} ไม่ใช่ {held} ของ Release นี้ ให้แจ้ง commit ใหม่เป็น building ก่อน หรือส่ง status failed มาตรง ๆ"
+            },
+            "older_attempt": {
+                "message": "ไม่ได้ใช้ผล {status, select, building {building} ready {ready} other {failed}} รวมถึง field และลิงก์ที่มาด้วย เพราะเป็นของ run attempt {attempt} แต่บิลด์อยู่ที่ attempt {held} แล้ว"
+            },
+            "failed_unnumbered": {
+                "message": "ไม่ได้ใช้ผล building รวมถึง field และลิงก์ที่มาด้วย เพราะบิลด์นี้ล้มเหลวไปแล้ว และ event ไม่ได้บอกว่าเป็น run attempt ไหน การรันซ้ำจะนับเมื่อส่ง run attempt ที่สูงกว่า"
+            },
+            "failed_attempt": {
+                "message": "ไม่ได้ใช้ผล building รวมถึง field และลิงก์ที่มาด้วย เพราะบิลด์นี้ล้มเหลวไปแล้วที่ attempt {held} การรันซ้ำจะนับเมื่อส่ง run attempt ที่สูงกว่า"
+            },
+            "finished": {
+                "message": "ไม่ได้ใช้ผล {status, select, building {building} ready {ready} other {failed}} รวมถึง field และลิงก์ที่มาด้วย เพราะบิลด์นี้{held, select, ready {พร้อมแล้ว} superseded {มีรุ่นใหม่แทนแล้ว} other {จบแล้ว}} ผลนี้จึงเก่ากว่า{status, select, failed { ถ้าต้องการให้บิลด์นี้ล้มเหลว ให้ส่ง status failed มาตรง ๆ} other {}}"
+            }
+        },
+        "field_invalid": {
+            "text": {
+                "message": "{label} ต้องเป็นข้อความ"
+            },
+            "long": {
+                "message": "{label} ต้องยาวไม่เกิน {max} อักขระ"
+            },
+            "unsafe": {
+                "message": "{label} ต้องไม่มีอักขระควบคุมหรือ Unicode ที่เสีย"
+            },
+            "url": {
+                "message": "{label} ต้องเป็น URL แบบ https://"
+            },
+            "number": {
+                "message": "{label} ต้องเป็นตัวเลข"
+            },
+            "enum": {
+                "message": "{label} ต้องเป็นหนึ่งใน {options}"
+            },
+            "image_ref": {
+                "message": "{label} ต้องเป็น image reference เช่น registry.example.com/acme/web:v1.4.2 หรือ acme/web@sha256:… คือชื่อตัวพิมพ์เล็ก ตามด้วย Tag หรือ digest หรือทั้งสองอย่าง"
+            },
+            "json_depth": {
+                "message": "{label} ต้องเป็น JSON ที่ซ้อนกันไม่เกิน {depth} ชั้น"
+            },
+            "json_size": {
+                "message": "{label} ต้องเป็น JSON ขนาดไม่เกิน {kb} KB"
+            },
+            "json_unsafe": {
+                "message": "{label} ต้องไม่มีอักขระ U+0000 หรือ Unicode ที่เสีย"
+            },
+            "datetime": {
+                "message": "{label} ต้องเป็นเวลาแบบ RFC 3339 ที่มี Z หรือ offset"
+            }
         }
     },
     "route": {

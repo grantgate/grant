@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import type { ReleaseType } from '@grantgate/config-model'
+import { untold } from '@grantgate/words/testing'
 import { describe, expect, it } from 'vitest'
 import { matchReleaseType, resolveFields, type TagInput } from './release-type.ts'
 import { releaseType } from './releases.fixtures.ts'
@@ -167,10 +168,13 @@ describe('matchReleaseType', () => {
         ['blank', ' ', /spaces/],
         ['with a trailing space', 'v1.0.0 ', /spaces at its start or end/],
         ['empty', '', /empty/]
-    ])('refuses a tag %s before any pattern runs', (_, tag, message) => {
+    ])('refuses a tag %s before any pattern runs', (what, tag, message) => {
+        const fault = what.startsWith('longer') ? 'long' : /blank|space/.test(what) ? 'spaces' : 'unsafe'
+
         expect(match([releaseType('any', { pattern: '*' })], tag)).toEqual({
             ok: false,
             reason: 'invalid_tag',
+            fault,
             message: expect.stringMatching(message)
         })
     })
@@ -471,8 +475,38 @@ describe('resolveFields', () => {
         }
 
         expect(resolveFields([field({ type: 'json' })], { fields: { artifact: deep } }, {}).issues).toEqual([
-            { field: 'artifact', message: 'Artifact must be JSON nested at most 64 levels deep' }
+            {
+                field: 'artifact',
+                message: 'Artifact must be JSON nested at most 64 levels deep',
+                words: { id: 'release.field_invalid.json_depth', params: { label: 'Artifact', depth: 64 } }
+            }
         ])
+    })
+
+    it.each([
+        ['text', { type: 'text' }, { a: 1 }],
+        ['long', { type: 'text' }, 'x'.repeat(100_000)],
+        ['unsafe', { type: 'text' }, 'a\u0000b'],
+        ['url', { type: 'url' }, 'http://acme.test'],
+        ['number', { type: 'number' }, 'ten'],
+        ['enum', { type: 'enum', options: ['blue', 'green'] }, 'red'],
+        ['image_ref', { type: 'image_ref' }, 'Not An Image'],
+        ['json_size', { type: 'json' }, 'x'.repeat(100_000)],
+        ['json_unsafe', { type: 'json' }, { a: '\u0000' }],
+        ['datetime', { type: 'datetime' }, 'tomorrow']
+    ] as const)('names why a %s value that was sent is refused', (variant, def, value) => {
+        const { issues } = resolveFields(
+            [field(def as Partial<ReleaseType['fields'][number]>)],
+            { fields: { artifact: value } },
+            {}
+        )
+        const [issue] = issues
+
+        expect(issue?.words).toMatchObject({
+            id: `release.field_invalid.${variant}`,
+            params: { label: 'Artifact' }
+        })
+        expect(untold(issue ?? {})).toEqual([])
     })
 
     it('stores a time as one instant in one form', () => {
