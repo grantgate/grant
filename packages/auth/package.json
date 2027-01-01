@@ -28,6 +28,7 @@
         "@better-auth/passkey": "1.7.29",
         "@grantgate/config-model": "workspace:*",
         "@grantgate/core": "workspace:*",
+        "@grantgate/words": "workspace:*",
         "better-auth": "1.7.29"
     },
     "devDependencies": {

@@ -5,6 +5,7 @@
 // registration runs at a time. Removing one withdraws the proof of the person's other sessions.
 
 import type { Clock } from '@grantgate/core'
+import { said, type Words } from '@grantgate/words'
 import type { GenericEndpointContext } from 'better-auth'
 import { APIError } from 'better-auth/api'
 import { passkeyProofOf, SIGN_IN_PATH, signedIn, WITHDRAWN_PROOF } from './passkey-session.ts'
@@ -34,6 +35,13 @@ interface PasskeyChange {
 
 /** What a `before` hook returns for Better Auth to keep `change` in the context `after` is given. */
 const keep = (change: PasskeyChange) => ({ context: { context: { passkeyChange: change } } })
+
+/** A refusal's code, and its sentence with what names it. */
+const answer = (code: string, { detail, words }: { detail: string; words: Words }) => ({
+    code,
+    message: detail,
+    words
+})
 
 export function passkeyRules(options: {
     clock: Clock
@@ -78,11 +86,12 @@ export function passkeyRules(options: {
                 return
             } catch (error) {
                 if (await ctx.context.adapter.findOne(holdOf(userId))) {
-                    throw new APIError('CONFLICT', {
-                        code: 'AUTH_PASSKEY_BUSY',
-                        message:
-                            'Another passkey is being added to this account. Wait a minute, then try again.'
-                    })
+                    const detail =
+                        'Another passkey is being added to this account. Wait a minute, then try again.'
+                    throw new APIError(
+                        'CONFLICT',
+                        answer('AUTH_PASSKEY_BUSY', said('auth.passkey_busy', { detail }))
+                    )
                 }
                 // Nobody holds the account: whoever did finished before this look, and it can be taken now.
                 // An error of another kind comes back on every try, and is passed on as it is.
@@ -136,10 +145,12 @@ export function passkeyRules(options: {
 
             // The plugin would make a session here without any proof of who asks.
             if (ctx.path === ADD && ctx.body?.createSession) {
-                throw new APIError('BAD_REQUEST', {
-                    code: 'AUTH_PASSKEY_NO_SIGN_IN',
-                    message: 'Adding a passkey does not sign you in. Send the request without createSession.'
-                })
+                const detail =
+                    'Adding a passkey does not sign you in. Send the request without createSession.'
+                throw new APIError(
+                    'BAD_REQUEST',
+                    answer('AUTH_PASSKEY_NO_SIGN_IN', said('auth.passkey_no_sign_in', { detail }))
+                )
             }
 
             const current = await signedIn(ctx, clock.now())
@@ -173,19 +184,21 @@ export function passkeyRules(options: {
                 // Nothing is left to confirm with, so asking for that would lead nowhere.
                 if (first) {
                     log('info', `Adding a passkey with a withdrawn proof was refused for account ${userId}`)
-                    throw new APIError('FORBIDDEN', {
-                        code: 'AUTH_PASSKEY_SIGN_IN_AGAIN',
-                        message:
-                            'A passkey was removed from this account since you confirmed with one here. Sign out and sign in again, then add one.'
-                    })
+                    const detail =
+                        'A passkey was removed from this account since you confirmed with one here. Sign out and sign in again, then add one.'
+                    throw new APIError(
+                        'FORBIDDEN',
+                        answer('AUTH_PASSKEY_SIGN_IN_AGAIN', said('auth.passkey_sign_in_again', { detail }))
+                    )
                 }
             }
 
             log('info', `A passkey change that needs a passkey proof was refused for account ${userId}`)
-            throw new APIError('FORBIDDEN', {
-                code: 'auth.step_up_required',
-                message: 'Confirm with your passkey, then try again.'
-            })
+            const detail = 'Confirm with your passkey, then try again.'
+            throw new APIError(
+                'FORBIDDEN',
+                answer('auth.step_up_required', said('auth.step_up_required.passkey_change', { detail }))
+            )
         },
 
         /**

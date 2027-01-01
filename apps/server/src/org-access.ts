@@ -40,10 +40,9 @@ export const sessionChanged = (c: Context) =>
     problem(c, {
         status: 409,
         code: SESSION_CHANGED.code,
-        ...said('auth.session_changed.change', {
-            title: SESSION_CHANGED.title,
-            detail: SESSION_CHANGED.message
-        })
+        title: SESSION_CHANGED.title,
+        detail: SESSION_CHANGED.message,
+        words: SESSION_CHANGED.words
     })
 
 /**

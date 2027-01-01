@@ -5,6 +5,7 @@
 // somebody is signed in, a passkey of another account is refused.
 
 import type { Clock } from '@grantgate/core'
+import { said } from '@grantgate/words'
 import type { AuthContext, GenericEndpointContext } from 'better-auth'
 import { APIError } from 'better-auth/api'
 
@@ -86,10 +87,13 @@ export function passkeySessions(options: {
             })
 
             if (used?.userId !== current.user.id) {
+                const { detail, words } = said('auth.passkey_of_another_account', {
+                    detail: 'This passkey belongs to another account. Use one of your own, or sign out first to sign in with it.'
+                })
                 throw new APIError('FORBIDDEN', {
                     code: 'AUTH_PASSKEY_OF_ANOTHER_ACCOUNT',
-                    message:
-                        'This passkey belongs to another account. Use one of your own, or sign out first to sign in with it.'
+                    message: detail,
+                    words
                 })
             }
         },

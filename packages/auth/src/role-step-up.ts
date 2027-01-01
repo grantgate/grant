@@ -5,6 +5,7 @@
 // would change nothing there.
 
 import type { Clock } from '@grantgate/core'
+import { said, type Words } from '@grantgate/words'
 import type { GenericEndpointContext } from 'better-auth'
 import { APIError } from 'better-auth/api'
 import { passkeyProofOf, signedIn } from './passkey-session.ts'
@@ -69,24 +70,36 @@ export function roleStepUp(options: {
         return { held: 0, given: powerOf(open.length ? open.map((each) => each.role) : role) }
     }
 
+    /** A refusal's code, and its sentence with what names it. */
+    const answer = (code: string, { detail, words }: { detail: string; words: Words }) => ({
+        code,
+        message: detail,
+        words
+    })
+
     async function refusal(ctx: GenericEndpointContext, userId: string) {
         if (unavailable) {
-            return {
-                code: 'auth.passkey_unavailable',
-                message: `${WHAT}, and this server cannot take one: ${unavailable}. Ask whoever runs Grant to fix that.`
-            }
+            const detail = `${WHAT}, and this server cannot take one: ${unavailable}. Ask whoever runs Grant to fix that.`
+
+            return answer(
+                'auth.passkey_unavailable',
+                said('auth.passkey_unavailable.role', { params: { why: unavailable }, detail })
+            )
         }
         const where = [{ field: 'userId', value: userId }]
 
-        return (await ctx.context.adapter.findOne({ model: 'passkey', where }))
-            ? {
-                  code: 'auth.step_up_required',
-                  message: `${WHAT} from the last ${proofSeconds / 60} minutes. Confirm with your passkey, then send the request again.`
-              }
-            : {
-                  code: 'auth.passkey_required',
-                  message: `${WHAT}, and you have no passkey yet. Add one on the Passkeys page of the dashboard (/account/passkeys), then confirm with it and send the request again.`
-              }
+        if (await ctx.context.adapter.findOne({ model: 'passkey', where })) {
+            const minutes = proofSeconds / 60
+            const detail = `${WHAT} from the last ${minutes} minutes. Confirm with your passkey, then send the request again.`
+
+            return answer(
+                'auth.step_up_required',
+                said('auth.step_up_required.role', { params: { minutes }, detail })
+            )
+        }
+        const detail = `${WHAT}, and you have no passkey yet. Add one on the Passkeys page of the dashboard (/account/passkeys), then confirm with it and send the request again.`
+
+        return answer('auth.passkey_required', said('auth.passkey_required.role', { detail }))
     }
 
     return {

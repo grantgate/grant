@@ -9,6 +9,7 @@ import { passkey } from '@better-auth/passkey'
 import type { ProjectRole } from '@grantgate/config-model'
 import type { Clock, IdGenerator } from '@grantgate/core'
 import { uuidv7Generator } from '@grantgate/core'
+import { said } from '@grantgate/words'
 import { betterAuth } from 'better-auth'
 import { APIError, createAuthMiddleware } from 'better-auth/api'
 import { genericOAuth, organization } from 'better-auth/plugins'
@@ -168,11 +169,28 @@ export const ORGANIZATION_LIMITS = { membersPerOrganization: 10_000, pendingInvi
 /** Set inside `handler` from the address the server resolved; any copy a client sends is removed. */
 export const CLIENT_IP_HEADER = 'x-grant-client-ip'
 
-const invalidId = (key: string) =>
-    new APIError('BAD_REQUEST', {
-        code: 'INVALID_ID',
-        message: `\`${key}\` is not a valid id. Reload the page and try again.`
+/** What the library says of an organization's last owner, in its own check and in the guard of the members. */
+const LAST_OWNER: Record<string, 'auth.last_owner.leave' | 'auth.last_owner.role'> = {
+    YOU_CANNOT_LEAVE_THE_ORGANIZATION_AS_THE_ONLY_OWNER: 'auth.last_owner.leave',
+    YOU_CANNOT_LEAVE_THE_ORGANIZATION_WITHOUT_AN_OWNER: 'auth.last_owner.role'
+}
+
+/** Names that refusal, so that a page can say it in another language. */
+function nameOwnerRefusal(returned: unknown) {
+    if (!(returned instanceof APIError) || !returned.body?.message) return
+
+    const id = LAST_OWNER[returned.body.code ?? '']
+    if (id) Object.assign(returned.body, { words: said(id, { detail: returned.body.message }).words })
+}
+
+const invalidId = (key: string) => {
+    const { detail, words } = said('auth.invalid_id', {
+        params: { key },
+        detail: `\`${key}\` is not a valid id. Reload the page and try again.`
     })
+
+    return new APIError('BAD_REQUEST', { code: 'INVALID_ID', message: detail, words })
+}
 
 /**
  * Ids are UUIDs: refuse anything else up front, so every dialect answers the same 400 instead of Postgres
@@ -594,6 +612,7 @@ export function createAuth(config: AuthConfig): Auth {
                 return rules.before(ctx)
             }),
             after: createAuthMiddleware(async (ctx) => {
+                nameOwnerRefusal(ctx.context.returned)
                 await passkeys.endReplaced(ctx)
                 await rules.after(ctx)
             })
