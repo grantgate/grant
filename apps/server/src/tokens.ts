@@ -5,7 +5,8 @@
 
 import { type ApiTokenPorts, type ApiTokenRecord, type IdGenerator, issueCiToken } from '@grantgate/core'
 import type { ConfigStore } from '@grantgate/db'
-import { Hono } from 'hono'
+import { said } from '@grantgate/words'
+import { type Context, Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { z } from 'zod'
 import { describe } from './api-docs.ts'
@@ -60,16 +61,26 @@ const createBody = z.strictObject({
 
 /** Revoked and expired tokens stay listed this long, then drop off the page (12 D-12.28). */
 export const KEEP_LISTED_MS = 30 * 24 * 60 * 60 * 1000
-const NOT_ALLOWED = 'Only owners and admins of the organization can manage API tokens.'
+const notAllowed = (c: Context) => {
+    const { detail, words } = said('auth.forbidden.tokens', {
+        title: 'Needs token.manage',
+        detail: 'Only owners and admins of the organization can manage API tokens.'
+    })
+
+    return forbidden(c, 'token.manage', detail, words)
+}
 
 export function tokenRoutes(options: TokenRouteOptions): Hono {
     const app = new Hono()
-    const projectNotFound = (c: Parameters<typeof problem>[0], ref: string) =>
+    const projectNotFound = (c: Context, ref: string) =>
         problem(c, {
             status: 404,
             code: 'not_found',
-            title: 'Project not found',
-            detail: `There is no project ${ref} in this organization.`
+            ...said('not_found.config_project', {
+                params: { ref },
+                title: 'Project not found',
+                detail: `There is no project ${ref} in this organization.`
+            })
         })
 
     app.get('/', describe(api.list))
@@ -83,7 +94,7 @@ export function tokenRoutes(options: TokenRouteOptions): Hono {
         const { orgId, permissions } = allowed.access
 
         if (!permissions.has('token.manage')) {
-            return forbidden(c, 'token.manage', NOT_ALLOWED)
+            return notAllowed(c)
         }
 
         const ref = c.req.query('project')
@@ -136,8 +147,10 @@ export function tokenRoutes(options: TokenRouteOptions): Hono {
                 problem(c, {
                     status: 413,
                     code: 'request.too_large',
-                    title: 'Body too large',
-                    detail: 'A token request may be at most 8 KB.'
+                    ...said('request.too_large.token', {
+                        title: 'Body too large',
+                        detail: 'A token request may be at most 8 KB.'
+                    })
                 })
         }),
         async (c) => {
@@ -150,7 +163,7 @@ export function tokenRoutes(options: TokenRouteOptions): Hono {
             const { orgId, permissions, session } = allowed.access
 
             if (!permissions.has('token.manage')) {
-                return forbidden(c, 'token.manage', NOT_ALLOWED)
+                return notAllowed(c)
             }
 
             const body = await readBody(c, createBody)
@@ -159,8 +172,10 @@ export function tokenRoutes(options: TokenRouteOptions): Hono {
                 return problem(c, {
                     status: 422,
                     code: 'validation.failed',
-                    title: 'Invalid token request',
-                    detail: 'Send {"project": "…", "name": "…"}, and optionally "scopes" and "expiresInDays".',
+                    ...said('validation.failed.token_body', {
+                        title: 'Invalid token request',
+                        detail: 'Send {"project": "…", "name": "…"}, and optionally "scopes" and "expiresInDays".'
+                    }),
                     errors: body.issues
                 })
             }
@@ -186,6 +201,7 @@ export function tokenRoutes(options: TokenRouteOptions): Hono {
                     code: issued.error.code,
                     title: 'Invalid token request',
                     detail: issued.error.message,
+                    ...(issued.error.words && { words: issued.error.words }),
                     errors: (issued.error.details?.issues ?? []).map((issue) => ({
                         pointer: `/${issue.field}`,
                         code: 'invalid',
@@ -226,7 +242,7 @@ export function tokenRoutes(options: TokenRouteOptions): Hono {
         const { orgId, permissions, session } = allowed.access
 
         if (!permissions.has('token.manage')) {
-            return forbidden(c, 'token.manage', NOT_ALLOWED)
+            return notAllowed(c)
         }
 
         // An id typed in capitals is the same token; the audit row keeps it as stored.
@@ -237,8 +253,10 @@ export function tokenRoutes(options: TokenRouteOptions): Hono {
             return problem(c, {
                 status: 404,
                 code: 'not_found',
-                title: 'Token not found',
-                detail: 'There is no such token in this organization, or it was revoked already.'
+                ...said('not_found.token', {
+                    title: 'Token not found',
+                    detail: 'There is no such token in this organization, or it was revoked already.'
+                })
             })
         }
 
