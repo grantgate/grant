@@ -24,8 +24,9 @@ button to copy it. Paste it into the Chat API configuration as the app's HTTP en
 able to reach it over https.
 
 A connection that only posts to incoming webhooks needs none of these settings, and no key. Each webhook URL
-is a secret of the connection, under the name a channel's target gives. A webhook cannot receive presses, so a
-card posted through one has no action buttons, only links such as the one that opens the release.
+is kept under the name a channel's target gives, by the connection or by a project (see
+[Webhook URLs](#webhook-urls)). A webhook cannot receive presses, so a card posted through one has no action
+buttons, only links such as the one that opens the release.
 
 ## If Google refuses to create the key
 
@@ -47,6 +48,34 @@ A change can take 15 minutes to apply. Then create the key, paste it into the co
 downloaded file: keep the key only in Grant. The exception can be removed afterwards. The policy stops new
 keys from being made, not the ones already made from working. See Google's
 [organization policy guide](https://docs.cloud.google.com/organization-policy/apply-policies).
+
+## Webhook URLs
+
+A channel that posts through a webhook never holds the URL: its target is a name, such as `RELEASE_HOOK_URL`.
+The URL is kept under that name in one of two places:
+
+- **By the project**, on its Secrets page (**Configure**, then **Variables and secrets**). Each project keeps
+  URLs of its own, through any Google Chat connection it may use, so one connection can serve many projects.
+- **By the connection**, among its secrets, for every project that posts through it.
+
+A project's own URL comes first. The connection's is used only where the project keeps none.
+
+**Who can set a project's URL.** A project admin of the project, or an owner or admin of the organization, and
+nobody else: whoever writes the URL decides where the project's release cards go. While any environment of the
+project is protected, they also confirm with a [passkey](/passkeys/). A builder writes the name in the
+channel, and sees who can set the URL.
+
+**Keeping it safe.** Whoever has a webhook URL can post to its space. Grant never shows one again. Deleting it
+in Grant does not revoke it: to stop a URL from working, remove the webhook in Google Chat.
+
+**Before and after publishing.** A channel can be saved and published before its URL is set, with a warning
+(`CFG-720`). A publish that would newly post to a project's URL while an environment is protected says who set
+it, and is confirmed on its own (`CFG-719`). A test of the connection also checks the URLs projects keep for
+published channels, and names the project and the channels of one that is not a webhook URL, never the URL.
+
+`PUT` and `DELETE /api/v1/projects/{project}/secrets/{connectionId}/{name}` set and delete a project's URL,
+as they do its other secrets. Both are for a person signed in to Grant: a token, such as a CI token, cannot
+use them.
 
 ## Buttons
 

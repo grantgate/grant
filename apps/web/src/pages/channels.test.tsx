@@ -220,7 +220,7 @@ describe('the channels of a project', () => {
 
         for (const name of ['App', 'Hook', 'Odd']) {
             expect(cell(name, 'Where it posts')).toBe(
-                'A URLThis is a URL, and a webhook’s URL holds its own key. Put it in the connection’s secrets, and write the secret’s name here.'
+                'A URLThis is a URL, and a webhook’s URL holds its own key. Write a name here, such as RELEASE_HOOK_URL, and keep the URL under it: on the Secrets page, or in the connection’s secrets.'
             )
         }
         expect(main()).not.toContain('SECRETKEY')

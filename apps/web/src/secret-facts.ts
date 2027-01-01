@@ -146,3 +146,11 @@ export function heldBy(reader: SecretReader, connections: readonly ConnectionVie
 
     return { state: kept ? 'kept' : 'missing', connection } as const
 }
+
+/** The name and connection a link to the Secrets list asks for: a channel gives one before its URL is set. */
+export function readAskedSecret({ secret, connection }: Record<string, unknown>) {
+    return {
+        ...(typeof secret === 'string' && VAR_NAME.test(secret) && { secret }),
+        ...(typeof connection === 'string' && connection !== '' && { connection })
+    } as { secret?: string; connection?: string }
+}

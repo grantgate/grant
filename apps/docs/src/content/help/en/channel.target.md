@@ -7,9 +7,11 @@ related: [channel.mode, channels]
 
 **As the Chat app:** the name of the space, such as `spaces/AAAA`, from the space's address in Google Chat. A test of the connection says whether the app is in it.
 
-**Through a webhook:** the **name** of a secret of the connection, such as `RELEASE_HOOK_URL`, and not the URL. A webhook URL lets anyone who has it post to the space, so it is kept with the connection's secrets, which are not shown again. Add the URL there under that name first.
+**Through a webhook:** a **name**, such as `RELEASE_HOOK_URL`, and not the URL. A webhook URL lets anyone who has it post to the space, so it is kept as a secret, which is never shown again.
 
-The secret's name is upper-case letters, digits and `_`, starting with a letter.
+The URL is kept under that name by the project, on its Secrets page, or by the connection, among its secrets. The project's own comes first. The channel can be saved before the URL is set.
+
+The name is upper-case letters, digits and `_`, starting with a letter.
 
 **Example:**
 
