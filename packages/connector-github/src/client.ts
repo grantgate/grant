@@ -43,6 +43,7 @@ export interface Operation {
         | 'repositories'
         | 'list'
         | 'workflow'
+        | 'sign_in'
     /** The workflow file, or the run's id. */
     name?: string
     repo?: string

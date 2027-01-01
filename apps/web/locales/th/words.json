@@ -1665,10 +1665,10 @@
             "message": "{name} ของ Connection GitHub ต้องเป็น URL แบบ https://"
         },
         "failed": {
-            "message": "{of, select, installation {หา GitHub App installation} token {ขอ installation token จาก GitHub} start {สั่งรัน {name} ใน {repo}} branch {อ่าน default branch ของ {repo}} run {อ่าน Run {name} บน GitHub} cancel {ยกเลิก Run {name} บน GitHub} search {ค้นหา Run ของ {name}} installations {อ่านรายการ installation ของ GitHub App} repositories {อ่านรายการ Repository ของ installation} list {อ่านรายการ {name, select, workflows {workflow} branches {branch} tags {Tag} other {{name}}} ของ Repository} workflow {อ่านไฟล์ workflow} other {เรียก GitHub}} ไม่สำเร็จ ผู้ให้บริการตอบ HTTP {status}"
+            "message": "{of, select, installation {หา GitHub App installation} token {ขอ installation token จาก GitHub} start {สั่งรัน {name} ใน {repo}} branch {อ่าน default branch ของ {repo}} run {อ่าน Run {name} บน GitHub} cancel {ยกเลิก Run {name} บน GitHub} search {ค้นหา Run ของ {name}} installations {อ่านรายการ installation ของ GitHub App} repositories {อ่านรายการ Repository ของ installation} list {อ่านรายการ {name, select, workflows {workflow} branches {branch} tags {Tag} other {{name}}} ของ Repository} workflow {อ่านไฟล์ workflow} sign_in {เข้าสู่ระบบในนาม GitHub App} other {เรียก GitHub}} ไม่สำเร็จ ผู้ให้บริการตอบ HTTP {status}"
         },
         "unusable": {
-            "message": "{of, select, installation {หา GitHub App installation} token {ขอ installation token จาก GitHub} start {สั่งรัน {name} ใน {repo}} branch {อ่าน default branch ของ {repo}} run {อ่าน Run {name} บน GitHub} cancel {ยกเลิก Run {name} บน GitHub} search {ค้นหา Run ของ {name}} installations {อ่านรายการ installation ของ GitHub App} repositories {อ่านรายการ Repository ของ installation} list {อ่านรายการ {name, select, workflows {workflow} branches {branch} tags {Tag} other {{name}}} ของ Repository} workflow {อ่านไฟล์ workflow} other {เรียก GitHub}} แล้วได้ {answer, select, not_json {คำตอบที่ไม่ใช่ JSON} other {คำตอบที่ไม่มีข้อมูลที่ Grant ต้องใช้}}"
+            "message": "{of, select, installation {หา GitHub App installation} token {ขอ installation token จาก GitHub} start {สั่งรัน {name} ใน {repo}} branch {อ่าน default branch ของ {repo}} run {อ่าน Run {name} บน GitHub} cancel {ยกเลิก Run {name} บน GitHub} search {ค้นหา Run ของ {name}} installations {อ่านรายการ installation ของ GitHub App} repositories {อ่านรายการ Repository ของ installation} list {อ่านรายการ {name, select, workflows {workflow} branches {branch} tags {Tag} other {{name}}} ของ Repository} workflow {อ่านไฟล์ workflow} sign_in {เข้าสู่ระบบในนาม GitHub App} other {เรียก GitHub}} แล้วได้ {answer, select, not_json {คำตอบที่ไม่ใช่ JSON} other {คำตอบที่ไม่มีข้อมูลที่ Grant ต้องใช้}}"
         },
         "check_api_url": {
             "hint": "ตรวจว่า API URL ของ Connection ไปถึง GitHub โดยตรง ไม่ใช่ proxy หรือหน้า sign-in"
@@ -1897,6 +1897,82 @@
             },
             "default": {
                 "message": "{file} บน default branch ไม่ใช่ YAML ที่ Grant อ่านได้ เปิดดูบน GitHub ซึ่งจะบอกว่าผิดตรงไหนแล้วแก้ หรือพิมพ์ input ที่ไฟล์ประกาศไว้เอง"
+            }
+        },
+        "test": {
+            "check_url": {
+                "hint": "ตรวจ API URL ถ้าใช้ github.com ให้เว้นว่าง ถ้าเป็น GitHub Enterprise Server จะลงท้ายด้วย /api/v3"
+            },
+            "check_app": {
+                "hint": "ตรวจว่า App ไม่ได้ถูกพักไว้ และหน้าตั้งค่าของ App แสดง Client ID นี้"
+            },
+            "try_again": {
+                "hint": "GitHub ตอบไม่ตรงที่ควร ทดสอบอีกครั้งในอีกไม่กี่นาที"
+            },
+            "token_times": {
+                "message": "GitHub ไม่รับเวลาใน token ของ App",
+                "hint": "ตั้งนาฬิกาของเซิร์ฟเวอร์ Grant ให้ตรง (NTP) เพราะ token ลงลายเซ็นพร้อมเวลา"
+            },
+            "credentials": {
+                "message": "GitHub ไม่รับข้อมูลยืนยันตัวของ App",
+                "hint": "ตรวจ Client ID และวาง private key ปัจจุบันจากหน้าตั้งค่าของ App"
+            },
+            "unasked": {
+                "message": "App ไม่ได้ขอสิทธิ์ {permissions} จึงรัน workflow ไม่ได้ เพิ่มสิทธิ์ในหน้าตั้งค่าของ App ที่ Permissions & events > Repository permissions แล้วเจ้าของของทุกบัญชีที่ติดตั้งต้องอนุมัติการเปลี่ยนนี้"
+            },
+            "approve": {
+                "message": "เจ้าของต้องอนุมัติสิทธิ์ใหม่ของ App บน {names} จากคำขอที่ GitHub ส่งให้ ระหว่างนี้ที่นั่นยังไม่ได้ให้ {permissions} และรัน workflow ไม่ได้"
+            },
+            "not_given": {
+                "message": "App ไม่ได้รับสิทธิ์ {permissions} บน {names} จึงรัน workflow ที่นั่นไม่ได้ ตรวจว่า App ขอสิทธิ์นี้ใน Permissions & events และเจ้าของที่นั่นอนุมัติแล้ว"
+            },
+            "unsaid": {
+                "message": "GitHub ไม่ได้บอกว่า App ได้สิทธิ์อะไรบน {names} Grant จึงตรวจไม่ได้ว่ารัน workflow ที่นั่นได้ ตรวจว่า API URL ของ Connection ไปถึง GitHub โดยตรง"
+            },
+            "enterprise_only": {
+                "message": "Grant ตรวจไม่ได้ว่ารัน workflow ได้ เพราะ App ติดตั้งอยู่แค่ในบัญชี enterprise ซึ่งไม่มี Repository ให้ ติดตั้งในองค์กรหรือบัญชีที่มี Repository"
+            },
+            "may_run": {
+                "message": "App รัน workflow ได้ในที่ที่ติดตั้งไว้ (Actions: Read and write)"
+            },
+            "signs_in_as": {
+                "message": "เข้าสู่ระบบในนาม GitHub App {name} ได้"
+            },
+            "signs_in": {
+                "message": "เข้าสู่ระบบในนาม GitHub App ได้"
+            },
+            "installed": {
+                "message": "ติดตั้งอยู่บน {names}"
+            },
+            "suspended_everywhere": {
+                "message": "App ถูกพักไว้บน {names} เจ้าของที่นั่นเลิกพักได้ที่ Settings > GitHub Apps"
+            },
+            "nowhere": {
+                "message": "App ยังไม่ได้ติดตั้งที่ไหนเลย ติดตั้งใน Repository ที่ Grant จะรัน workflow"
+            },
+            "suspended": {
+                "message": "App ถูกพักไว้บน {names} จึงรัน workflow ที่นั่นไม่ได้จนกว่าจะเลิกพัก"
+            },
+            "no_webhook_secret": {
+                "message": "ยังไม่ได้ตั้ง webhook secret และยังไม่ต้องใช้ Grant ไม่ได้รับ webhook จาก GitHub แต่ถาม GitHub เองว่า Run อยู่สถานะไหน"
+            },
+            "approve_more": {
+                "message": "เจ้าของต้องอนุมัติสิทธิ์ใหม่ของ App บน {names} และอีก {more, plural, other {#}} บัญชี จากคำขอที่ GitHub ส่งให้ ระหว่างนี้ที่นั่นยังไม่ได้ให้ {permissions} และรัน workflow ไม่ได้"
+            },
+            "not_given_more": {
+                "message": "App ไม่ได้รับสิทธิ์ {permissions} บน {names} และอีก {more, plural, other {#}} บัญชี จึงรัน workflow ที่นั่นไม่ได้ ตรวจว่า App ขอสิทธิ์นี้ใน Permissions & events และเจ้าของที่นั่นอนุมัติแล้ว"
+            },
+            "unsaid_more": {
+                "message": "GitHub ไม่ได้บอกว่า App ได้สิทธิ์อะไรบน {names} และอีก {more, plural, other {#}} บัญชี Grant จึงตรวจไม่ได้ว่ารัน workflow ที่นั่นได้ ตรวจว่า API URL ของ Connection ไปถึง GitHub โดยตรง"
+            },
+            "installed_more": {
+                "message": "ติดตั้งอยู่บน {names} และอีก {more, plural, other {#}} บัญชี"
+            },
+            "suspended_everywhere_more": {
+                "message": "App ถูกพักไว้บน {names} และอีก {more, plural, other {#}} บัญชี เจ้าของที่นั่นเลิกพักได้ที่ Settings > GitHub Apps"
+            },
+            "suspended_more": {
+                "message": "App ถูกพักไว้บน {names} และอีก {more, plural, other {#}} บัญชี จึงรัน workflow ที่นั่นไม่ได้จนกว่าจะเลิกพัก"
             }
         }
     },
