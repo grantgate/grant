@@ -295,12 +295,29 @@ export const builderArea: Area = {
                 allowed: true
             }
 
+            const room = { connectionId: CHAT, name: 'TEAM_HOOK' }
+            const posted = { ...value, id: 's-2', ...room, fingerprint: '5e6f7a8b' }
+            const chat = {
+                id: CHAT,
+                name: 'Team chat',
+                keeps: 'address' as const,
+                address: null,
+                rowVersion: 1,
+                secrets: [],
+                allowed: true
+            }
+            const builder = state.hook === 'builder'
+            const hookChange = builder ? ('protected' as const) : ('step_up' as const)
+
             return state.empty
                 ? { items: [], connections: [], places: [] }
                 : {
-                      items: [value],
-                      connections: [connection],
-                      places: [{ ...at, change: 'step_up' as const }]
+                      items: state.hook === 'unkept' ? [value] : [value, posted],
+                      connections: [connection, { ...chat, change: hookChange }],
+                      places: [
+                          { ...at, change: builder ? ('protected' as const) : ('step_up' as const) },
+                          { ...room, change: builder ? ('protected' as const) : ('step_up' as const) }
+                      ]
                   }
         }),
         endpoint('POST', 'projects/shop/release-types/test', tested, () => ({
@@ -532,6 +549,32 @@ export const builderArea: Area = {
             ready: has('Deploy API'),
             act: opens('main [data-at] button >> nth=1'),
             after: 'dialog[open] button[type="submit"]'
+        },
+        {
+            name: 'variables webhook',
+            path: '/projects/shop/configure/variables',
+            ready: has('Team chat'),
+            act: opens(`main [data-at="${CHAT}"] button`),
+            after: 'dialog[open] input[type="password"]'
+        },
+        {
+            name: 'variables webhook delete',
+            path: '/projects/shop/configure/variables',
+            ready: has('Team chat'),
+            act: opens(`main [data-at="${CHAT}"] button >> nth=1`),
+            after: 'dialog[open] button[type="submit"]'
+        },
+        {
+            name: 'variables webhook unkept',
+            path: '/projects/shop/configure/variables',
+            state: { hook: 'unkept' },
+            ready: has('Team chat')
+        },
+        {
+            name: 'variables webhook builder',
+            path: '/projects/shop/configure/variables',
+            state: { hook: 'builder' },
+            ready: has('Team chat')
         },
         {
             name: 'variables empty',

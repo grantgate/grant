@@ -120,7 +120,11 @@ export const kind = z.strictObject({
             ),
             otherSecrets: explained.optional(),
             endpoint: explained.optional(),
-            setup: z.strictObject({ kind: z.literal('form') })
+            setup: z.strictObject({ kind: z.literal('form') }),
+            keepsAddresses: z
+                .boolean()
+                .optional()
+                .describe('Projects may keep, of their own, the addresses its webhook channels post to.')
         })
         .nullable()
 })

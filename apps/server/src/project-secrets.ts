@@ -114,6 +114,19 @@ function keptAs(manifest: ConnectorManifest | undefined): 'address' | 'value' | 
     return keepsProjectSecrets(manifest) ? 'value' : undefined
 }
 
+/** Whether the caller may set or delete what is kept there: advice for a page, never the check. */
+function changeOf(
+    address: boolean,
+    guarded: boolean,
+    admin: boolean,
+    fresh: boolean
+): 'allowed' | 'step_up' | 'protected' {
+    // Who may never change it is told so, whether or not it is guarded now.
+    if (!admin && (address || guarded)) return 'protected'
+
+    return guarded && !fresh ? 'step_up' : 'allowed'
+}
+
 interface Target {
     access: OrgAccess
     project: ProjectRow
@@ -285,15 +298,14 @@ export function projectSecretRoutes(options: ProjectSecretOptions): Hono {
         }))
     }
 
-    /** Each place a value is kept or read at, and whether the caller may change it: advice, not the check. */
-    async function places(
-        access: OrgAccess,
-        projectId: string,
+    /** Each place a value is kept or read at, and whether the caller may change it. */
+    function places(
+        reads: ReturnType<typeof secretReads>,
         admin: boolean,
+        fresh: boolean,
         connections: readonly { id: string; kind: string; keeps: 'address' | 'value' }[],
         kept: readonly ProjectSecretMeta[]
     ) {
-        const reads = secretReads(await readingDocuments(access.orgId, projectId))
         const offered = new Map(connections.map((connection) => [connection.id, connection]))
         const addresses = new Set(connections.flatMap((each) => (each.keeps === 'address' ? [each.id] : [])))
         const read = [
@@ -311,20 +323,11 @@ export function projectSecretRoutes(options: ProjectSecretOptions): Hono {
                 { connectionId, name }
             ])
         )
-        const fresh = isFresh(access.session, clock.now())
-
         return [...all.values()].map((place) => {
             const address = addresses.has(place.connectionId)
             const guarded = address ? reads.anyProtected : reads.of(place.connectionId, place.name).protected
-            // Who may never change it is told so, whether or not it is guarded now.
-            const never = !admin && (address || guarded)
-            const change: 'allowed' | 'step_up' | 'protected' = never
-                ? 'protected'
-                : guarded && !fresh
-                  ? 'step_up'
-                  : 'allowed'
 
-            return { ...place, change }
+            return { ...place, change: changeOf(address, guarded, admin, fresh) }
         })
     }
 
@@ -388,14 +391,21 @@ export function projectSecretRoutes(options: ProjectSecretOptions): Hono {
             ]
         })
 
+        const reads = secretReads(await readingDocuments(access.orgId, project.id))
+        const fresh = isFresh(access.session, clock.now())
+        // Said of an address whatever the name: a link may come for one that nothing saved reads yet.
+        const ofAddress = changeOf(true, reads.anyProtected, admin, fresh)
+
         c.header('cache-control', 'no-store')
         return c.json({
             items: await views(kept, addresses),
-            connections: offered.map((each) => each.view),
-            places: await places(
-                access,
-                project.id,
+            connections: offered.map(({ view }) =>
+                view.keeps === 'address' ? { ...view, change: ofAddress } : view
+            ),
+            places: places(
+                reads,
                 admin,
+                fresh,
                 offered.map(({ kind, view }) => ({ id: view.id, kind, keeps: view.keeps })),
                 kept
             )

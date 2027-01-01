@@ -519,22 +519,28 @@ export interface ProjectSecretValue {
 }
 
 /** A connection a project may keep values for, as they would be sent from it. */
+/** What the server says of setting or deleting a value; it judges each change again. */
+export type SecretChange = 'allowed' | 'step_up' | 'protected'
+
 export interface ProjectSecretConnection {
     id: string
     name: string
+    /** `value`: actions send what is kept to `address`. `address`: it is itself where channels post. */
+    keeps: 'value' | 'address'
     address: string | null
     rowVersion: number
     /** The names the connection keeps a secret of itself. */
     secrets: string[]
     /** False: the project may no longer use it, so what is kept for it is sent nowhere. */
     allowed: boolean
+    /** Of an address: whether a webhook URL may be set or deleted here, under a name `places` lists or not. */
+    change?: SecretChange
 }
 
 export interface ProjectSecretsView {
     items: ProjectSecretValue[]
     connections: ProjectSecretConnection[]
-    /** Whether a value may be changed at a connection and name; the server judges each change again. */
-    places: { connectionId: string; name: string; change: 'allowed' | 'step_up' | 'protected' }[]
+    places: { connectionId: string; name: string; change: SecretChange }[]
 }
 
 /** What a change says of the value it saw. */
@@ -668,6 +674,8 @@ export interface ConnectorKindView {
         otherSecrets?: Explained
         endpoint?: Explained
         setup: { kind: 'form' }
+        /** Projects may keep, of their own, the addresses its webhook channels post to. */
+        keepsAddresses?: boolean
     } | null
 }
 

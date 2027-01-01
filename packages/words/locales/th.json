@@ -155,7 +155,7 @@
             },
             "channel_address": {
                 "title": "ต้องเป็นผู้ดูแลโปรเจกต์",
-                "detail": "ค่าที่เก็บให้ Connection ของแชตคือปลายทางที่ Webhook Channel โพสต์ไป จึงมีเพียงผู้ดูแลโปรเจกต์นี้ หรือเจ้าของหรือผู้ดูแลองค์กรที่ตั้งหรือลบได้ ให้ขอคนใดคนหนึ่งในนี้ทำให้"
+                "detail": "ค่าที่เก็บให้ Connection ของแชตคือที่อยู่ webhook ที่ Channel โพสต์ไป จึงมีเพียงผู้ดูแลโปรเจกต์นี้ หรือเจ้าของหรือผู้ดูแลองค์กรที่ตั้งหรือลบได้ ให้ขอคนใดคนหนึ่งในนี้ทำให้"
             }
         },
         "session_changed": {
@@ -221,7 +221,7 @@
             },
             "address": {
                 "title": "ยืนยันด้วย Passkey",
-                "detail": "การเปลี่ยนปลายทางที่ Channel โพสต์ไปขณะที่มี Environment แบบ Protected ต้องยืนยันด้วย Passkey ภายใน {minutes} นาทีล่าสุด ยืนยันแล้วส่งอีกครั้ง"
+                "detail": "การเปลี่ยนที่อยู่ webhook ของ Channel ขณะที่มี Environment แบบ Protected ต้องยืนยันด้วย Passkey ภายใน {minutes} นาทีล่าสุด ยืนยันแล้วส่งอีกครั้ง"
             }
         },
         "passkey_required": {
@@ -262,7 +262,7 @@
             },
             "address": {
                 "title": "เพิ่ม Passkey ก่อน",
-                "detail": "การเปลี่ยนปลายทางที่ Channel โพสต์ไปขณะที่มี Environment แบบ Protected ต้องยืนยันด้วย Passkey ภายใน {minutes} นาทีล่าสุด แต่คุณยังไม่มี Passkey เพิ่มได้ที่หน้า Passkeys (/account/passkeys) จากนั้นยืนยันแล้วส่งอีกครั้ง"
+                "detail": "การเปลี่ยนที่อยู่ webhook ของ Channel ขณะที่มี Environment แบบ Protected ต้องยืนยันด้วย Passkey ภายใน {minutes} นาทีล่าสุด แต่คุณยังไม่มี Passkey เพิ่มได้ที่หน้า Passkeys (/account/passkeys) จากนั้นยืนยันแล้วส่งอีกครั้ง"
             }
         },
         "organization_changed": {
@@ -310,7 +310,7 @@
             },
             "address": {
                 "title": "ใช้ Passkey ไม่ได้",
-                "detail": "การเปลี่ยนปลายทางที่ Channel โพสต์ไปขณะที่มี Environment แบบ Protected ต้องยืนยันด้วย Passkey ภายใน {minutes} นาทีล่าสุด และเซิร์ฟเวอร์นี้รับ Passkey ไม่ได้: {why} ให้ผู้ดูแลระบบ Grant แก้"
+                "detail": "การเปลี่ยนที่อยู่ webhook ของ Channel ขณะที่มี Environment แบบ Protected ต้องยืนยันด้วย Passkey ภายใน {minutes} นาทีล่าสุด และเซิร์ฟเวอร์นี้รับ Passkey ไม่ได้: {why} ให้ผู้ดูแลระบบ Grant แก้"
             }
         },
         "unauthenticated": {
@@ -2726,7 +2726,7 @@
         },
         "connection_unsupported": {
             "title": "Connection นี้ไม่รับ Secret",
-            "detail": "โปรเจกต์ไม่เก็บค่าให้ Connection นี้ ให้เลือก Connection แบบ HTTP request หรือ Connection ของแชตที่โพสต์ผ่าน Webhook"
+            "detail": "โปรเจกต์ไม่เก็บค่าให้ Connection นี้ ให้เลือก Connection แบบ HTTP request หรือ Connection ของแชตที่โพสต์ผ่าน webhook"
         },
         "limit": {
             "title": "Secret มากเกินไป",
@@ -2738,15 +2738,15 @@
         },
         "name_reserved": {
             "title": "Connection ใช้ชื่อนี้เอง",
-            "detail": "{name} เป็น Secret ของ Connection เอง โปรเจกต์จึงเก็บค่าของชื่อนี้ไม่ได้ ให้ตั้งชื่ออื่นให้ปลายทางของ Channel"
+            "detail": "{name} เป็น Secret ของ Connection เอง โปรเจกต์จึงเก็บค่าของชื่อนี้ไม่ได้ ให้ตั้งชื่ออื่นให้ที่อยู่ webhook ของ Channel"
         },
         "invalid_address": {
-            "title": "ไม่ใช่ปลายทางของ Webhook",
-            "message": "ค่านี้ไม่ใช่ปลายทางที่ Channel โพสต์ไปได้ จึงยังไม่ได้บันทึก"
+            "title": "ไม่ใช่ที่อยู่ webhook",
+            "message": "ค่านี้ไม่ใช่ที่อยู่ webhook ที่ Channel โพสต์ไปได้ จึงยังไม่ได้บันทึก"
         },
         "in_use_by_channel": {
             "title": "Secret ถูกใช้อยู่",
-            "detail": "Channel ที่ Publish แล้วโพสต์ไปยังปลายทางใน {name} ผ่าน Connection นี้ และ Connection ไม่มีค่าของชื่อนี้ การ์ดจึงจะส่งไม่ได้ ให้ Publish โดยไม่มี Channel นั้น หรือเพิ่ม Secret นี้ให้ Connection ก่อน แล้วจึงลบค่านี้"
+            "detail": "Channel ที่ Publish แล้วโพสต์ไปยังที่อยู่ webhook ใน {name} ผ่าน Connection นี้ และ Connection ไม่มีค่าของชื่อนี้ การ์ดจึงจะส่งไม่ได้ ให้ Publish โดยไม่มี Channel นั้น หรือเพิ่ม Secret นี้ให้ Connection ก่อน แล้วจึงลบค่านี้"
         }
     },
     "CFG-100": {
@@ -3608,7 +3608,7 @@
             "message": "Action นี้ไปถึง Environment แบบ Protected ได้ และ{once, select, yes {เมื่อโปรเจกต์ใช้ Connection นี้ได้แล้ว } other {}}จะส่งค่า `{name}` ที่โปรเจกต์ตั้งเองสำหรับ Connection `{connection}`"
         },
         "channel": {
-            "message": "ขณะที่มี Environment แบบ Protected อยู่ Channel นี้{once, select, yes {เมื่อโปรเจกต์ใช้ Connection นี้ได้แล้ว } other {}}จะโพสต์ไปยังปลายทางที่โปรเจกต์เก็บไว้เองในชื่อ `{name}` สำหรับ Connection `{connection}`"
+            "message": "ขณะที่มี Environment แบบ Protected อยู่ Channel นี้{once, select, yes {เมื่อโปรเจกต์ใช้ Connection นี้ได้แล้ว } other {}}จะโพสต์ไปยังที่อยู่ webhook ที่โปรเจกต์เก็บไว้เองในชื่อ `{name}` สำหรับ Connection `{connection}`"
         },
         "set_at": {
             "message": "ตั้งค่านี้เมื่อ {setAt} (fingerprint `{fingerprint}`) และการตั้งค่าที่ Publish อยู่ไม่ได้ป้องกันชื่อนี้สำหรับ Connection นี้ ตรวจว่าเป็นค่าที่ต้องการ หรือให้ผู้ดูแลโปรเจกต์ตั้งใหม่"
@@ -3889,7 +3889,7 @@
             "message": "ช่องว่าง `{name}` รับได้ค่าเดียว"
         },
         "webhook": {
-            "message": "ช่องว่าง `{name}` คือชื่อ Secret ที่เก็บ webhook URL ของ Channel `{channel}` ให้ใส่ชื่อของ Secret เช่น RELEASE_HOOK_URL อย่าใส่ URL"
+            "message": "ช่องว่าง `{name}` คือชื่อ Secret ที่เก็บที่อยู่ webhook ของ Channel `{channel}` ให้ใส่ชื่อของ Secret เช่น RELEASE_HOOK_URL อย่าใส่ที่อยู่"
         }
     },
     "CFG-706": {
@@ -5002,7 +5002,7 @@
                 "message": "key แบบ JSON หรือ PEM ของ service account ที่โพสต์ในนาม Chat app ถ้าโพสต์ผ่าน incoming webhook อย่างเดียวไม่ต้องใส่"
             },
             "other_secrets": {
-                "message": "URL ของ incoming webhook ในชื่อที่ปลายทางของ Channel ระบุ เช่น RELEASE_HOOK_URL"
+                "message": "ที่อยู่ webhook แบบ incoming ในชื่อที่ปลายทางของ Channel ระบุ เช่น RELEASE_HOOK_URL"
             },
             "endpoint": {
                 "message": "Connection ที่โพสต์ผ่าน incoming webhook อย่างเดียวไม่ต้องใช้"
@@ -5032,13 +5032,13 @@
         },
         "own_address": {
             "set": {
-                "message": "โปรเจกต์ {project} เก็บ URL ของ webhook ของตัวเองไว้ในชื่อ {name}"
+                "message": "โปรเจกต์ {project} เก็บที่อยู่ webhook ของตัวเองไว้ในชื่อ {name}"
             },
             "late": {
-                "message": "อ่าน URL ของ Webhook ที่โปรเจกต์เก็บไว้ไม่ทันเวลา จึงยังไม่ได้ตรวจ Channel จำนวน {channels} ให้ทดสอบอีกครั้ง"
+                "message": "อ่านที่อยู่ webhook ที่โปรเจกต์เก็บไว้ไม่ทันเวลา จึงยังไม่ได้ตรวจ Channel จำนวน {channels} ให้ทดสอบอีกครั้ง"
             },
             "wrong": {
-                "message": "ค่า {name} ที่โปรเจกต์ {project} เก็บไว้ไม่ใช่ URL ของ webhook ของ {service} ตั้งใหม่ที่หน้า Secrets ของโปรเจกต์นั้น"
+                "message": "ค่า {name} ที่โปรเจกต์ {project} เก็บไว้ไม่ใช่ที่อยู่ webhook ของ {service} ตั้งใหม่ที่หน้า Secrets ของโปรเจกต์นั้น"
             },
             "unread": {
                 "message": "อ่านค่าที่โปรเจกต์ {project} เก็บไว้ไม่ได้:"
@@ -5126,7 +5126,7 @@
         },
         "webhook_refused": {
             "message": "Google Chat ไม่รับ incoming webhook ของ {what} อาจถูกลบหรือ token ถูกเพิกถอนแล้ว",
-            "hint": "สร้าง webhook ใหม่ที่ Apps & integrations > Webhooks ของ space แล้วบันทึก URL ใน Secret"
+            "hint": "สร้าง webhook ใหม่ที่ Apps & integrations > Webhooks ของ space แล้วบันทึกที่อยู่ webhook ใน Secret"
         },
         "no_app": {
             "message": "Cloud project ของ service account ยังไม่ได้ตั้งค่า Google Chat app",
@@ -5263,10 +5263,10 @@
                 "message": "service account เข้าสู่ระบบได้"
             },
             "webhook_set": {
-                "message": "ตั้ง URL ของ webhook แล้ว"
+                "message": "ตั้งที่อยู่ webhook แล้ว"
             },
             "not_a_webhook": {
-                "message": "Secret {secret} ไม่ได้เก็บ URL ของ incoming webhook ของ Google Chat คัดลอกจาก Apps & integrations > Webhooks ของ space ซึ่งขึ้นต้นด้วย https://chat.googleapis.com/v1/spaces/"
+                "message": "Secret {secret} ไม่ได้เก็บที่อยู่ webhook ของ Google Chat คัดลอกจาก Apps & integrations > Webhooks ของ space ซึ่งขึ้นต้นด้วย https://chat.googleapis.com/v1/spaces/"
             },
             "not_a_space": {
                 "message": "{space} ไม่ใช่ชื่อ space ของ Google Chat ใช้ชื่อแบบ spaces/AAAA"
@@ -5297,7 +5297,7 @@
             }
         },
         "webhook_from": {
-            "hint": "คัดลอก URL ของ Webhook จาก Apps & integrations > Webhooks ของ Space โดย URL ขึ้นต้นด้วย https://chat.googleapis.com/v1/spaces/"
+            "hint": "คัดลอกที่อยู่ webhook จาก Apps & integrations > Webhooks ของ space โดยที่อยู่ขึ้นต้นด้วย https://chat.googleapis.com/v1/spaces/"
         }
     },
     "filter": {

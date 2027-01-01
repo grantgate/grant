@@ -6,7 +6,7 @@ import { parseConfig } from '@grantgate/config-model'
 import { checkConfig } from '@grantgate/core'
 import { act } from 'react'
 import { describe, expect, it, vi } from 'vitest'
-import type { ProjectSecretsView } from '../api.ts'
+import type { ProjectSecretConnection, ProjectSecretsView } from '../api.ts'
 import { starterDocument } from '../draft-data.ts'
 import { keyed } from '../draft-document.ts'
 import { chooseLocale } from '../i18n.ts'
@@ -63,6 +63,9 @@ const open = async (document: unknown = document_) => {
 const main = () => window.document.querySelector('main')?.textContent ?? ''
 const rows = () => [...window.document.querySelectorAll('[data-secret]')]
 const row = (name: string) => window.document.querySelector(`[data-secret="${name}"]`)?.textContent ?? ''
+/** The paragraph that says this. */
+const line = (said: string) =>
+    [...window.document.querySelectorAll('[data-secret] p')].find((each) => each.textContent?.includes(said))
 const connected = () => {
     server.connections = [
         connectionAt({ id: HTTP, kind: 'http', name: 'Deploy API', secrets: kept('DEPLOY_KEY') }),
@@ -237,6 +240,7 @@ describe('the secrets a project names', () => {
 const API = {
     id: HTTP,
     name: 'Deploy API',
+    keeps: 'value' as const,
     address: 'https://deploy.example.com',
     rowVersion: 3,
     secrets: ['DEPLOY_KEY'],
@@ -322,7 +326,7 @@ describe('the values a project keeps of its secrets', () => {
         ]) {
             expect(row('DEPLOY_KEY')).toContain(said)
         }
-        // A webhook's address is its connection's alone: nothing to set for it.
+        // The server offers no connection to keep its webhook URL for.
         expect(row('TEAM_HOOK')).not.toContain('Through')
     })
 
@@ -394,6 +398,8 @@ describe('the values a project keeps of its secrets', () => {
         await click(labelled(DELETE))
 
         expect(dialog()?.textContent).toContain('Runs will then use the secret that Deploy API keeps itself.')
+        // A value is not a webhook URL: nothing of it is said to stay in a chat.
+        expect(dialog()?.textContent).not.toContain('revoke')
         await click(inDialog('Delete the value'))
 
         expect(sent('DELETE', `${PUT}?id=v-1&version=2&fingerprint=beefbeef`)).toHaveLength(1)
@@ -532,6 +538,235 @@ describe('the values a project keeps of its secrets', () => {
 
         expect(row('DEPLOY_KEY')).toContain('ส่งไปที่ https://deploy.example.com')
         expect(row('DEPLOY_KEY')).toContain('Run จะใช้ค่าของโปรเจกต์นี้')
+        await chooseLocale('en', false)
+    })
+})
+
+const ROOM = {
+    id: CHAT,
+    name: 'Chat',
+    keeps: 'address' as const,
+    address: null,
+    rowVersion: 1,
+    secrets: [] as string[],
+    allowed: true,
+    change: 'allowed' as const
+}
+
+describe('the webhook URL a project keeps for its channels', () => {
+    const URL_TYPED = 'https://chat.googleapis.com/v1/spaces/AAAA/messages?key=k&token=typed-7f3a9c'
+    const VALUE_AT = { ...VALUE, id: 'v-9', connectionId: CHAT, name: 'TEAM_HOOK' }
+    const PUT_HOOK = `/secrets/${CHAT}/TEAM_HOOK`
+    const SET_HOOK = 'Set the webhook URL TEAM_HOOK for Chat'
+    const DELETE_HOOK = 'Delete the webhook URL TEAM_HOOK for Chat'
+    const team = { ...hook, name: 'Team room' }
+    const posting = { ...starter, channels: [team] }
+    const offered = (over: Partial<ProjectSecretsView> = {}, change: 'allowed' | 'protected' = 'allowed') => {
+        server.projectSecrets = {
+            items: [],
+            connections: [ROOM],
+            places: [{ connectionId: CHAT, name: 'TEAM_HOOK', change }],
+            ...over
+        }
+    }
+
+    it('is asked for by the channel that posts to it, and sent as typed', async () => {
+        connected()
+        offered()
+        await open(posting)
+
+        for (const said of [
+            'Through Chat',
+            'The webhook URL that Team room posts to.',
+            'This project keeps no webhook URL of its own here.',
+            'There is no URL to post to, so no card can be sent.',
+            'Neither this project nor Chat keeps a URL under this name, so no card can be sent.'
+        ]) {
+            expect(row('TEAM_HOOK')).toContain(said)
+        }
+        expect(row('TEAM_HOOK')).not.toContain('Sent to')
+        expect(line('There is no URL to post to')?.className).toContain('fault')
+
+        await click(labelled(SET_HOOK))
+
+        expect(dialog()?.textContent).toContain('The webhook URL that Team room posts to.')
+        expect(dialog()?.textContent).toContain('Whoever has the URL can post to the space.')
+        expect(dialog()?.textContent).not.toContain('address')
+        expect(dialog()?.querySelector('label')?.textContent).toBe('Webhook URL')
+        expect(field().type).toBe('password')
+        await type(field(), URL_TYPED)
+        await press('Save')
+
+        expect(sent('PUT', PUT_HOOK).map((request) => request.body)).toEqual([
+            { value: URL_TYPED, connectionRowVersion: 1, replaces: null }
+        ])
+        expect(row('TEAM_HOOK')).toContain('Cards go to the URL this project keeps.')
+        expect(row('TEAM_HOOK')).toContain('This project keeps it for Chat.')
+        expect(held()).not.toContain('typed-7f3a9c')
+    })
+
+    it('shows the connector’s sentence where the server refuses what was typed', async () => {
+        connected()
+        offered()
+        await open(posting)
+        await click(labelled(SET_HOOK))
+        await type(field(), 'https://example.com/nothing')
+        server.projectSecretProblem = {
+            status: 422,
+            body: {
+                code: 'secret.invalid_address',
+                detail: 'This is not a webhook URL the channel can post to, so nothing was saved.',
+                hint: 'Copy the webhook URL from the space.'
+            }
+        }
+        await press('Save')
+
+        expect(dialog()?.textContent).toContain('This is not a webhook URL the channel can post to')
+        expect(dialog()?.textContent).toContain('Copy the webhook URL from the space.')
+        expect(field().value).toBe('https://example.com/nothing')
+    })
+
+    it('tells who may set it, where the person may not', async () => {
+        connected()
+        offered({ items: [VALUE_AT] }, 'protected')
+        await open(posting)
+
+        expect(row('TEAM_HOOK')).toContain(
+            'Only a project admin, or an owner or admin of the organization, can set or delete it.'
+        )
+        expect(row('TEAM_HOOK')).not.toContain('protected environment')
+        expect(window.document.querySelectorAll('[data-secret="TEAM_HOOK"] button')).toHaveLength(0)
+    })
+
+    it('is said to come from the connection where the project keeps none', async () => {
+        server.connections = [
+            connectionAt({ id: CHAT, kind: 'google_chat', name: 'Chat', secrets: kept('TEAM_HOOK') })
+        ]
+        offered({ connections: [{ ...ROOM, secrets: ['TEAM_HOOK'] }] })
+        await open(posting)
+
+        expect(row('TEAM_HOOK')).toContain('Cards go to the URL that Chat keeps.')
+        expect(row('TEAM_HOOK')).toContain('Kept on Chat.')
+    })
+
+    it.each<[string, string[], string]>([
+        ['the connection keeps one', ['TEAM_HOOK'], 'Cards will then go to the URL that Chat keeps.'],
+        [
+            'neither does',
+            [],
+            'Neither will keep a URL then, so a channel that names it through Chat gets no cards.'
+        ]
+    ])('is deleted after being told what cards do then: %s', async (_, secrets, said) => {
+        connected()
+        offered({ items: [VALUE_AT], connections: [{ ...ROOM, secrets }] })
+        await open(posting)
+        await click(labelled(DELETE_HOOK))
+
+        expect(dialog()?.textContent).toContain(said)
+        expect(dialog()?.textContent).toContain('until the webhook is removed in the chat.')
+        await click(inDialog('Delete the webhook URL'))
+
+        expect(sent('DELETE', `${PUT_HOOK}?id=v-9&version=2&fingerprint=beefbeef`)).toHaveLength(1)
+    })
+
+    it.each<[string, ProjectSecretConnection['change'], boolean, string | undefined]>([
+        [
+            'a builder',
+            'protected',
+            false,
+            'Only a project admin, or an owner or admin of the organization, can set or delete it.'
+        ],
+        ['who must confirm first', 'step_up', true, 'Changing it asks for your passkey.'],
+        ['who may', 'allowed', true, undefined],
+        ['one the server says nothing of', undefined, false, undefined]
+    ])(
+        'goes by the connection where no place is listed for the name: %s',
+        async (_, change, offers, said) => {
+            connected()
+            const { change: __, ...bare } = ROOM
+            offered({ connections: [{ ...bare, ...(change && { change }) }], places: [] })
+            await open(posting)
+
+            expect(labelled(SET_HOOK) !== null).toBe(offers)
+            if (said) expect(row('TEAM_HOOK')).toContain(said)
+            else expect(row('TEAM_HOOK')).not.toMatch(/Only a project admin|passkey/)
+        }
+    )
+
+    it('is not said to be posted to through a connection that is turned off', async () => {
+        server.connections = [
+            connectionAt({ id: CHAT, kind: 'google_chat', name: 'Chat', status: 'disabled', secrets: kept() })
+        ]
+        offered({ items: [VALUE_AT] })
+        await open(posting)
+
+        expect(line('Chat is turned off, so no card is sent through it.')?.className).toContain('fault')
+        expect(row('TEAM_HOOK')).not.toContain('Cards go to')
+        // It can still be changed, for when the connection is turned on again.
+        expect(labelled(DELETE_HOOK)).not.toBeNull()
+    })
+
+    it('is not said to be deletable through a connection the project may not use where none is kept', async () => {
+        connected()
+        offered({ connections: [{ ...ROOM, allowed: false }] })
+        await open(posting)
+
+        expect(row('TEAM_HOOK')).toContain('so no card is sent through it.')
+        expect(row('TEAM_HOOK')).not.toContain('Delete it')
+        expect(labelled(SET_HOOK)).toBeNull()
+    })
+
+    it('names under each connection the channels that post through it', async () => {
+        const other = '44444444-4444-4444-8444-444444444444'
+        server.connections = [
+            connectionAt({ id: CHAT, kind: 'google_chat', name: 'Chat', secrets: kept() }),
+            connectionAt({ id: other, kind: 'google_chat', name: 'Other chat', secrets: kept() })
+        ]
+        offered({ connections: [ROOM, { ...ROOM, id: other, name: 'Other chat' }], places: [] })
+        await open({
+            ...starter,
+            channels: [team, { ...team, id: 'ops', name: 'Operations', connection: other }]
+        })
+        const through = (id: string) => window.document.querySelector(`[data-at="${id}"]`)?.textContent
+
+        expect(through(CHAT)).toContain('The webhook URL that Team room posts to.')
+        expect(through(other)).toContain('The webhook URL that Operations posts to.')
+    })
+
+    it('is not posted to through a connection the project may no longer use', async () => {
+        connected()
+        offered({ items: [VALUE_AT], connections: [{ ...ROOM, allowed: false }] })
+        await open(posting)
+
+        expect(row('TEAM_HOOK')).toContain('so no card is posted to this URL')
+        expect(labelled(SET_HOOK)).toBeNull()
+        expect(labelled(DELETE_HOOK)).not.toBeNull()
+    })
+
+    it('names each channel that posts to it', async () => {
+        connected()
+        offered()
+        await open({ ...starter, channels: [team, { ...team, id: 'ops', name: 'Operations' }] })
+
+        expect(row('TEAM_HOOK')).toContain('The webhook URL that Team room and Operations post to.')
+    })
+
+    it('says where a kept one is posted to by no channel of the draft', async () => {
+        connected()
+        offered({ items: [VALUE_AT] })
+        await open(starter)
+
+        expect(row('TEAM_HOOK')).toContain('A webhook URL that no channel of the draft posts to.')
+    })
+
+    it('is said in Thai', async () => {
+        connected()
+        offered({ items: [VALUE_AT] })
+        await chooseLocale('th')
+        await open(posting)
+
+        expect(row('TEAM_HOOK')).toContain('ที่อยู่ webhook ที่ Team room โพสต์ไป')
+        expect(row('TEAM_HOOK')).toContain('การ์ดจะไปตามที่อยู่ webhook ของโปรเจกต์นี้')
         await chooseLocale('en', false)
     })
 })

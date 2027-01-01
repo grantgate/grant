@@ -321,6 +321,7 @@ describe('connections over HTTP', () => {
                     capabilities: ['notifier', 'inbound'],
                     // What the connection's page adds under the endpoint URL.
                     connection: expect.objectContaining({
+                        keepsAddresses: true,
                         endpoint: {
                             help: expect.stringContaining('incoming webhooks'),
                             helpWords: { id: 'connection_help.google_chat.endpoint' }

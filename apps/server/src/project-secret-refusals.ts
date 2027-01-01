@@ -111,7 +111,7 @@ export const nameReserved = (c: Context, name: string) =>
 export function notAnAddress(c: Context, from: { hint: string; words?: Words }) {
     const text = said('secret.invalid_address', {
         title: 'Not a webhook address',
-        message: 'This is not an address the channel can post to, so nothing was saved.'
+        message: 'This is not a webhook URL the channel can post to, so nothing was saved.'
     })
 
     return problem(c, {
