@@ -172,3 +172,79 @@ describe('the places an action reads at', () => {
         expect(lookups(50)).toBe(lookups(1))
     })
 })
+
+describe('the address a webhook channel reads', () => {
+    const channel = (over: object = {}) => ({
+        id: 'releases',
+        name: 'Releases',
+        kind: 'google_chat',
+        mode: 'webhook',
+        connection: HERE,
+        target: 'ROOM_HOOK',
+        ...over
+    })
+    const posting = (channels: object[] = [channel()], protectedProduction = true) => ({
+        ...document([], protectedProduction),
+        channels
+    })
+    const posts = (documents: unknown[], name = 'ROOM_HOOK', connection = HERE) =>
+        secretReads(documents).channelOf(connection, name)
+
+    it('is read through the channel’s connection, apart from what actions read', () => {
+        expect(posts([posting()])).toEqual(guarded)
+        expect(posts([posting()], 'ROOM_HOOK', HERE.toUpperCase())).toEqual(guarded)
+        expect(posts([posting()], 'ROOM_HOOK', OTHER)).toEqual(unread)
+        expect(posts([posting()], 'OTHER_HOOK')).toEqual(unread)
+        expect(posts([posting([channel({ target: '  ROOM_HOOK ' })])])).toEqual(guarded)
+        // What is said of actions is as it was.
+        expect(use([posting()], 'ROOM_HOOK')).toEqual(unread)
+        expect(secretReads([document()]).channelOf(HERE, 'API_TOKEN')).toEqual(unread)
+        expect(secretReads([posting()]).places).toEqual([])
+    })
+
+    it('is protected while any environment of the documents together is', () => {
+        expect(posts([posting([channel()], false)])).toEqual(open)
+        expect(posts([posting([channel()], false), posting([], true)])).toEqual(guarded)
+        // Nothing reads the name, so nothing protects it.
+        expect(posts([posting([])])).toEqual(unread)
+    })
+
+    it.each<[string, object]>([
+        ['posts as the app', { mode: 'app', target: 'ROOM_HOOK' }],
+        ['names no mode, which is the app’s', { mode: undefined }],
+        ['names a space, not a secret', { target: 'spaces/AAAA' }],
+        ['holds the URL itself', { target: 'https://chat.googleapis.com/v1/spaces/A/messages' }],
+        ['waits for an import to name it', { target: '${ROOM_HOOK}' }],
+        ['is email, whose target is addresses', { kind: 'email' }]
+    ])('is none where the channel %s', (_why, over) => {
+        const reads = secretReads([posting([channel(over)])])
+
+        expect(reads.channelOf(HERE, 'ROOM_HOOK')).toEqual(unread)
+        expect(reads.channelPlaces).toEqual([])
+    })
+
+    it('may be any connection’s while the channel’s is not chosen', () => {
+        for (const connection of [undefined, '${CONNECTION_CHAT}']) {
+            const reads = secretReads([posting([channel({ connection })])])
+
+            expect(reads.channelOf(OTHER, 'ROOM_HOOK')).toEqual(guarded)
+            expect(reads.channelPlaces).toEqual([])
+        }
+    })
+
+    it('is each connection and name once', () => {
+        const { channelPlaces } = secretReads([
+            posting([channel(), channel({ id: 'second' })]),
+            posting([channel({ connection: OTHER })])
+        ])
+
+        expect(channelPlaces).toEqual([
+            { connectionId: HERE, name: 'ROOM_HOOK' },
+            { connectionId: OTHER, name: 'ROOM_HOOK' }
+        ])
+    })
+
+    it('is read and protected where a document cannot be read', () => {
+        expect(posts([posting([]), 'not a document'])).toEqual(guarded)
+    })
+})

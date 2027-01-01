@@ -1,14 +1,24 @@
 // SPDX-License-Identifier: Apache-2.0
-// What the actions of a project read of one secret through one connection, which decides who may write its
-// value. A secret reaches a request only as `{{ secrets.NAME }}` in an action's settings.
+// What a project reads of one secret through one connection, which decides who may write its value. A secret
+// reaches a request as `{{ secrets.NAME }}` in an action's settings, and a chat as the address a webhook
+// channel names in its `target`. The two are asked apart: what an action reads says nothing of a channel.
 
-import { type ProjectConfig, parseConfig, protectedScope } from '@grantgate/config-model'
+import {
+    type ProjectConfig,
+    parseConfig,
+    protectedScope,
+    targetIsSecretName,
+    VAR_NAME
+} from '@grantgate/config-model'
 import { parseTemplate } from '@grantgate/expression'
 
 export interface SecretUse {
-    /** An action reads it, or may: what cannot be told counts. */
+    /** An action reads it (`of`) or a webhook channel does (`channelOf`), or may: what cannot be told counts. */
     read: boolean
-    /** One of those actions is there for a protected environment. */
+    /**
+     * One of those actions is there for a protected environment. A channel belongs to no environment, so what
+     * one reads is protected while any environment is, as every change to a channel then is (12 §17.1).
+     */
     protected: boolean
 }
 
@@ -38,6 +48,15 @@ type Action = ProjectConfig['actions'][number]
 /** The connection an action names; undefined while it is not filled in, or an import is yet to fill it in. */
 const connectionOf = ({ executor: { connection } }: Action) =>
     connection?.startsWith('$') ? undefined : connection
+
+/** The name a webhook channel reads its address under, and through which connection; undefined for others. */
+function addressOf(channel: ProjectConfig['channels'][number]) {
+    // A placeholder an import is yet to fill in is no name.
+    if (!targetIsSecretName(channel) || !VAR_NAME.test(channel.target)) return undefined
+    const { connection, target } = channel
+
+    return { through: connection?.startsWith('$') ? undefined : connection, name: target }
+}
 
 /** What an action's settings read: the names that can be told, and whether something of them cannot be. */
 function readOf(action: Action) {
@@ -75,7 +94,8 @@ export function secretReads(documents: readonly unknown[]) {
     const configs = read.filter((config) => config !== undefined)
     // What cannot be read may read anything, on the way to anywhere.
     const unreadable = configs.length < read.length
-    const guarded = new Set(protectedScope(configs).actions)
+    const scope = protectedScope(configs)
+    const guarded = new Set(scope.actions)
     // Each action's settings are read here, once, and filed by name: there may be many documents and
     // thousands of names, and each name is asked about.
     const byName = new Map<string, Readers>()
@@ -96,9 +116,34 @@ export function secretReads(documents: readonly unknown[]) {
         }
     }
 
+    const anyProtected = scope.environments.size > 0
+    /** The connections webhook channels read each name through, undefined where one is not filled in. */
+    const posted = new Map<string, Set<string | undefined>>()
+    const channelPlaces = new Map<string, SecretPlace>()
+
+    for (const channel of configs.flatMap((config) => config.channels)) {
+        const read = addressOf(channel)
+        if (!read) continue
+        const { through, name } = read
+
+        posted.set(name, (posted.get(name) ?? new Set()).add(through))
+        if (through !== undefined) channelPlaces.set(`${through} ${name}`, { connectionId: through, name })
+    }
+
     return {
         /** Where an action names both the connection and the name it reads. */
         places: [...places.values()],
+        /** Where a webhook channel names both the connection and the name of its address. */
+        channelPlaces: [...channelPlaces.values()],
+        /** What webhook channels read of it: whether one posts, or may, to the address under this name. */
+        channelOf(connectionId: string, name: string): SecretUse {
+            if (unreadable) return { read: true, protected: true }
+            const through = posted.get(name)
+            const read =
+                through !== undefined && (through.has(connectionId.toLowerCase()) || through.has(undefined))
+
+            return { read, protected: read && anyProtected }
+        },
         of(connectionId: string, name: string): SecretUse {
             if (unreadable) return { read: true, protected: true }
             const readers = byName.get(name)
