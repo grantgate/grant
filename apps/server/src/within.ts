@@ -7,13 +7,19 @@ export async function within<T>(
     signal: AbortSignal,
     work: (late: () => boolean) => Promise<T>
 ): Promise<T | undefined> {
-    const stop = AbortSignal.any([signal, AbortSignal.timeout(ms)])
+    if (signal.aborted) return undefined
 
-    if (stop.aborted) return undefined
-
+    const limit = new AbortController()
+    // A timer of its own, not `AbortSignal.timeout`: a test's fake time moves this one.
+    const timer = setTimeout(() => limit.abort(), ms)
+    const stop = AbortSignal.any([signal, limit.signal])
     const given = new Promise<undefined>((resolve) => {
         stop.addEventListener('abort', () => resolve(undefined), { once: true })
     })
 
-    return await Promise.race([work(() => stop.aborted), given])
+    try {
+        return await Promise.race([work(() => stop.aborted), given])
+    } finally {
+        clearTimeout(timer)
+    }
 }

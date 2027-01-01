@@ -37,9 +37,17 @@ import { cursorUuid } from './paging.ts'
 import { type PressedReads, readPressed } from './pressed.ts'
 import { type Problem, problem } from './problem.ts'
 import { clientKey, rateLimit } from './rate-limit.ts'
+import { within } from './within.ts'
 
-/** Checking and answering one request, Google's signing keys included. */
+/** Checking and answering one request, Google's signing keys included. Chat itself waits 30 s for an answer. */
 const HOOK_TIMEOUT_MS = 10_000
+/**
+ * How long the reads for a press may take before it is answered that they could not be made. With the wait
+ * for the channel's language after it, this stays inside the request's time.
+ */
+const PRESS_TIMEOUT_MS = 5000
+/** How long an answer waits for the cards of a release, which add one sentence to it. */
+const CARDS_WAIT_MS = 1000
 /** Verified requests of one connection (09 §15.2). */
 const VERIFIED_PER_MINUTE = 600
 /**
@@ -109,23 +117,28 @@ const sameMessage = (one: MessageRef, other: MessageRef) =>
 
 /**
  * Whether another message than the pressed one shows the release as it is now, where the press came from. A
- * read that fails costs only that word of it.
+ * read that fails, or does not end in time, costs only that word of it.
  */
 async function shownElsewhere(
     { store, log }: HookOptions,
     connection: InboundConnection,
     { projectId, release }: { projectId: string; release: { id: string; revision: number } },
-    { channel, messageRef }: InteractionContext
+    { channel, messageRef }: InteractionContext,
+    signal: AbortSignal
 ) {
     // Without knowing which message was pressed, the one meant could be that one.
     if (!messageRef) return false
 
     try {
-        const cards = await store.listCardMessages(
-            { orgId: connection.orgId },
-            projectId,
-            releaseCardKey(release.id)
+        const cards = await within(CARDS_WAIT_MS, signal, () =>
+            store.listCardMessages({ orgId: connection.orgId }, projectId, releaseCardKey(release.id))
         )
+
+        if (!cards) {
+            log.warn({ connectionId: connection.id }, 'could not read the cards of a release in time')
+            return false
+        }
+
         const current = cards.flatMap(({ target, releaseRevision, platformRef }) =>
             target === channel && releaseRevision === release.revision && platformRef ? [platformRef] : []
         )
@@ -140,15 +153,19 @@ async function shownElsewhere(
     }
 }
 
-/** What the person who pressed is told. Reads only. */
+/**
+ * What the person who pressed is told. Reads only: nothing of the press is stored, the link is signed and not
+ * recorded. Undefined once its time is up: a read under way may still end, but nothing more is signed.
+ */
 async function answerPress(
     options: HookOptions,
     spaces: SpaceLocales,
     connection: InboundConnection,
     button: Extract<NormalizedEvent, { type: 'interaction.button' }>['button'],
     context: InteractionContext,
-    signal: AbortSignal
-): Promise<InteractionReply> {
+    signal: AbortSignal,
+    late: () => boolean
+): Promise<InteractionReply | undefined> {
     const { store, tokens, baseUrl, runActions, log } = options
     /** An answer that knows of no project: in the language of the space. */
     const refused = async (what: 'runsOff' | 'notFromChat' | 'unreadableButton' | 'noSuchRelease') => {
@@ -174,6 +191,8 @@ async function answerPress(
         environmentId
     })
 
+    if (late()) return undefined
+
     if (!pressed) {
         // The ids are not logged: they came from the request, and may be another organization's.
         log.warn(
@@ -192,6 +211,9 @@ async function answerPress(
     const locale =
         (disconnected ? undefined : localeOf(pressed.channels, connection.id, context.channel)) ??
         (await spaces.of(connection, context.channel, signal))
+
+    if (late()) return undefined
+
     const t = strings(locale).chat.press
 
     if (disconnected) return only(locale, t.disconnected)
@@ -199,7 +221,7 @@ async function answerPress(
     if (outdated || !action) {
         const elsewhere =
             outdated === 'release_changed' &&
-            (await shownElsewhere(options, connection, { projectId: project.id, release }, context))
+            (await shownElsewhere(options, connection, { projectId: project.id, release }, context, signal))
         const why = t.outdated[outdated ?? 'action_unavailable']
 
         return only(locale, elsewhere ? `${why} ${t.elsewhere}` : why, {
@@ -388,17 +410,23 @@ export function hookRoutes(options: HookOptions & { clientIp: ClientIp }): Hono 
         signal: AbortSignal
     ): Promise<InteractionReply> {
         try {
-            return await answerPress(options, spaces, connection, button, context, signal)
+            const answered = await within(PRESS_TIMEOUT_MS, signal, (late) =>
+                answerPress(options, spaces, connection, button, context, signal, late)
+            )
+
+            if (answered) return answered
+            log.error({ connectionId: connection.id }, 'could not answer a button press in time')
         } catch (error) {
-            // Chat shows its own vague message for a failure: the person is told what to do instead.
             log.error(
                 { connectionId: connection.id, ...errorFields(error) },
                 'could not answer a button press'
             )
-            const locale = await spaces.of(connection, context.channel, signal)
-
-            return only(locale, strings(locale).chat.press.failed)
         }
+
+        // Chat shows its own vague message for a failure: the person is told what to do instead.
+        const locale = await spaces.of(connection, context.channel, signal)
+
+        return only(locale, strings(locale).chat.press.failed)
     }
 
     function answer(c: Context, notifier: Notifier, sent: InteractionReply, context: InteractionContext) {
