@@ -350,8 +350,10 @@ function explain(
     }
 
     // The list of spaces has no one space to name: its `what` is a phrase, which no language can take into a
-    // sentence of its own, so these have sentences of their own.
+    // sentence of its own, so these have sentences of their own. Nor is a channel's name part of the request.
     const listing = operation === 'google_chat.spaces'
+    const listHint =
+        'This does not come from a channel’s settings. Test the connection again; if it keeps failing, check for a proxy between Grant and chat.googleapis.com that changes requests.'
 
     if (google.status === 'RESOURCE_EXHAUSTED' || status === 429) {
         const limited = {
@@ -360,7 +362,10 @@ function explain(
         }
 
         return listing
-            ? said('google_chat.limiting_list', limited)
+            ? said('google_chat.limiting_list', {
+                  message: limited.message,
+                  hint: 'Test the connection again in a minute.'
+              })
             : said('google_chat.limiting_for', { params, ...limited })
     }
 
@@ -371,7 +376,9 @@ function explain(
                 hint: 'Check the name: a space looks like spaces/AAAA and a user like users/123.'
             }
 
-            if (listing) return said('google_chat.invalid_list_request', invalid)
+            if (listing) {
+                return said('google_chat.invalid_list_request', { message: invalid.message, hint: listHint })
+            }
 
             // Only a post or an update carries a card; a lookup's 400 is about the name it asked for.
             return ['google_chat.post', 'google_chat.update', 'google_chat.webhook'].includes(operation)
@@ -424,7 +431,10 @@ function explain(
                 'Check the space name on the channel, such as spaces/AAAA, and that the space still exists.'
 
             if (listing) {
-                return said('google_chat.list_not_found', { message: missing.message, hint: spaceHint })
+                return said('google_chat.list_not_found', {
+                    message: 'The list of the spaces the app is in was not found in Google Chat.',
+                    hint: listHint
+                })
             }
 
             return operation === 'google_chat.find_dm'
