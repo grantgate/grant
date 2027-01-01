@@ -207,7 +207,7 @@ export function runReconcileHandler({
                                 manifest: module.manifest
                             }),
                             calls.seen,
-                            run.id
+                            { runId: run.id }
                         )
                     ).executors?.[kind]
                 if (executor) return executor

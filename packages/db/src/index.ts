@@ -20,6 +20,7 @@ export type {
 } from './card-message-store.ts'
 export {
     type ConfigStore,
+    type ConnectionChannel,
     changedRunTargets,
     isSlugClash,
     type NewProject,

@@ -5,7 +5,7 @@
 import type { ConnectionManifest } from '@grantgate/connector-sdk'
 import { untold } from '@grantgate/words/testing'
 import { describe, expect, it } from 'vitest'
-import { checkConfig, checkSecrets, keepsProjectSecrets } from './connection-form.ts'
+import { checkConfig, checkSecrets, keepsProjectSecrets, projectKeepsAddress } from './connection-form.ts'
 import { CONNECTORS } from './connectors.ts'
 
 const bare: ConnectionManifest = { fields: [], secrets: [], setup: { kind: 'form' } }
@@ -48,6 +48,35 @@ describe('what a connector says of its connections', () => {
         for (const { help, helpWords } of said) {
             expect(untold({ message: help, words: helpWords }), help).toEqual([])
         }
+    })
+})
+
+describe('which names a project keeps its own address under', () => {
+    const chat = CONNECTORS.get('google_chat')
+
+    if (!chat?.connection || !chat.notifier) throw new Error('expected the Google Chat connector')
+
+    const { connection, notifier } = chat
+
+    it('takes any name of a channel’s choosing where the connector says its channels read one', () => {
+        expect(projectKeepsAddress(chat, 'ROOM_HOOK')).toBe(true)
+        expect([...CONNECTORS.values()].filter((each) => projectKeepsAddress(each, 'ROOM_HOOK'))).toEqual([
+            chat
+        ])
+    })
+
+    it('takes no name the connector declares itself, nor a text that is no name', () => {
+        for (const name of ['SERVICE_ACCOUNT_KEY', 'spaces/AAAA', 'room_hook', '']) {
+            expect(projectKeepsAddress(chat, name)).toBe(false)
+        }
+    })
+
+    it('takes none where channels read no address, or the connection takes no other name', () => {
+        const { webhookSecret: _, ...silent } = notifier
+        const { otherSecrets: __, ...declared } = connection
+
+        expect(projectKeepsAddress({ ...chat, notifier: silent }, 'ROOM_HOOK')).toBe(false)
+        expect(projectKeepsAddress({ ...chat, connection: declared }, 'ROOM_HOOK')).toBe(false)
     })
 })
 

@@ -24,6 +24,7 @@ import { startMaintenance } from './approval-expiry.ts'
 import { type AuditEvent, createAuditRecorder, memberReports } from './audit-record.ts'
 import { betterAuthLog } from './auth-log.ts'
 import { channelPace } from './card-delivery.ts'
+import { cardNotifiers } from './card-notifier.ts'
 import { nodeClientIp } from './client-ip.ts'
 import { type Config, ConfigError, loadConfig } from './config.ts'
 import { healthChecks } from './connection-health.ts'
@@ -31,7 +32,6 @@ import { lookupWith } from './connection-lookups.ts'
 import { createConnectionTester } from './connection-test.ts'
 import {
     type ConnectorRuntimeOptions,
-    connectorContext,
     connectorLogger,
     memoryKv,
     testConnection
@@ -49,7 +49,6 @@ import { createLinkTokens } from './link-token.ts'
 import { createLiveHub, type LiveHub } from './live-hub.ts'
 import { loginFrom, passkeyProblem } from './login.ts'
 import { tellingMembers } from './member-changes.ts'
-import type { ReleaseCardOptions } from './release-cards.ts'
 import { runCardScan } from './run-card-scan.ts'
 import { composeRuns } from './run-composition.ts'
 import { createSecretVault, missingKeks } from './secret-vault.ts'
@@ -413,14 +412,7 @@ const background = config.GRANT_ROLE === 'web' ? undefined : startBackground()
 
 function startBackground() {
     const jobLog = log.child({ component: 'jobs' })
-    // The connection's notifier, with its secrets and SafeFetch (11 §5), for one job only.
-    const notifierFor: ReleaseCardOptions['notifierFor'] = (connection, signal) => {
-        const module = MODULES.get(connection.kind)
-        const notifier = module?.create(connectorContext(runtime, connection, signal)).notifier
-        const manifest = module?.manifest.notifier
-
-        return notifier && manifest ? { notifier, manifest } : undefined
-    }
+    const notifierFor = cardNotifiers(runtime, MODULES)
     // A channel that asks to slow down is left alone by the cards of releases and of runs alike.
     const pace = channelPace()
     const runner = createJobRunner({

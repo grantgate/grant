@@ -180,7 +180,15 @@ describe('the connector runtime', () => {
         const store = {
             connectionChannels: async (...args: unknown[]) => {
                 asked.push(args)
-                return [{ projectSlug: 'web', channelId: 'releases', mode: 'app', target: 'spaces/A' }]
+                return [
+                    {
+                        projectId: 'p-1',
+                        projectSlug: 'web',
+                        channelId: 'releases',
+                        mode: 'app',
+                        target: 'spaces/A'
+                    }
+                ]
             }
         }
 
@@ -198,7 +206,13 @@ describe('the connector runtime', () => {
         await testConnection(options, chat, { ...connection, projectIds: ['p'] }, undefined, store)
         expect(asked.at(-1)).toEqual([{ orgId: connection.orgId }, connection.id, 501, ['p']])
 
-        const row = { projectSlug: 'web', channelId: 'releases', mode: 'app', target: 'spaces/A' }
+        const row = {
+            projectId: 'p-1',
+            projectSlug: 'web',
+            channelId: 'releases',
+            mode: 'app',
+            target: 'spaces/A'
+        }
         const many = { connectionChannels: async () => Array.from({ length: 501 }, () => row) }
         await testConnection(options, chat, connection, undefined, many)
 
