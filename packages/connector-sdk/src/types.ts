@@ -627,6 +627,8 @@ export interface ConnectionUses {
     channels: ReadonlyArray<ChannelTarget & { usedBy: string }>
     /** There are channels beyond these, which were not read. */
     more?: boolean
+    /** With `more`: how many were read. `channels` are fewer where the caller judged some of them itself. */
+    read?: number
 }
 
 export interface NotifierRenderOptions {

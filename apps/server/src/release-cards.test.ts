@@ -36,6 +36,7 @@ import { type CardLease, type CardRecord, type JobRow, openSqlite, type ProjectR
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { channelPace } from './card-delivery.ts'
 import { cardJudgement } from './card-judgement.ts'
+import { watchedPace } from './channel-pace.fixtures.ts'
 import { createJobRunner, DeferJob } from './jobs.ts'
 import { capturedLog, DRIVER, driverError, SECRET } from './leak.fixtures.ts'
 import {
@@ -913,28 +914,62 @@ describe('release cards', () => {
         expect(asked).toEqual(expect.arrayContaining([undefined, { projectId: project, name: 'OPS_HOOK' }]))
     })
 
-    it('keeps of a failed send only what its notifier says may be kept', async () => {
-        const quoted = new ConnectorError('invalid_request', 'Refused: https://hooks.example.com/T0KEN', {
-            retryable: false,
-            sentToProvider: 'yes',
-            providerStatus: 400
-        })
-        const kept = new ConnectorError('invalid_request', 'Withheld.', {
-            retryable: false,
-            sentToProvider: 'yes',
-            providerStatus: 400
-        })
-        await publish()
-        const release = await announce()
-        failNext = quoted
+    it.each(['post', 'update'] as const)(
+        'keeps of a failed %s only what its notifier says may be kept',
+        async (call) => {
+            const quoted = new ConnectorError('invalid_request', 'Refused: https://hooks.example.com/T0KEN', {
+                retryable: false,
+                sentToProvider: 'yes',
+                providerStatus: 400
+            })
+            const kept = new ConnectorError('invalid_request', 'Withheld.', {
+                retryable: false,
+                sentToProvider: 'yes',
+                providerStatus: 400
+            })
+            await publish()
+            const release = await announce()
 
-        const { entries, row } = await runLogged(release, {}, (connection) => ({
-            ...notifierOf(connection),
-            withheld: (error) => (error === quoted ? kept : error)
-        }))
+            // A card is edited once it is out.
+            if (call === 'update') {
+                await run(release)
+                await setStatus(release, 'failed')
+            }
 
-        expect(row.lastError?.message).toContain('releases: Withheld.')
-        expect(JSON.stringify([entries, row])).not.toContain('T0KEN')
+            const { entries, row } = await runLogged(release, {}, (connection) => ({
+                ...failing(call, quoted)(connection),
+                withheld: (error) => (error === quoted ? kept : error)
+            }))
+
+            expect(row.lastError?.message).toContain('releases: Withheld.')
+            expect(JSON.stringify([entries, row])).not.toContain('T0KEN')
+        }
+    )
+
+    it('asks the pace of a chat for the channel of its own project, as a webhook card is sent', async () => {
+        const { pace, asked } = watchedPace()
+        const notify = handler(undefined, { pace })
+        const of = (call: string) => asked.filter(([name]) => name === call).map(([, id]) => id)
+
+        await publish((document) => {
+            document.channels[0] = { ...document.channels[0], mode: 'webhook', target: 'ROOM_HOOK' }
+        })
+        const first = await announce()
+        failNext = asksToWait(30_000)
+        await run(first, notify)
+        const [own] = await movedOut()
+
+        // Held now: another card of this project waits too, and the chat is not asked.
+        await run(await announce('ready', 'v1.4.3'), notify)
+        expect(sent).toEqual([])
+
+        now = new Date(now.getTime() + 30_000)
+        await notify(own as JobRow, signal())
+        expect(sent).toMatchObject([{ op: 'post' }])
+
+        expect(of('limited')).toEqual([project])
+        expect(of('sent')).toEqual([project])
+        expect(new Set(of('left'))).toEqual(new Set([project]))
     })
 
     it('holds a webhook channel for its own project only, and an app channel for every project', () => {

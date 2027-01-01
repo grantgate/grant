@@ -4995,6 +4995,9 @@
             "set": {
                 "message": "โปรเจกต์ {project} เก็บ URL ของ webhook ของตัวเองไว้ในชื่อ {name}"
             },
+            "late": {
+                "message": "อ่าน URL ของ Webhook ที่โปรเจกต์เก็บไว้ไม่ทันเวลา จึงยังไม่ได้ตรวจ Channel จำนวน {channels} ให้ทดสอบอีกครั้ง"
+            },
             "wrong": {
                 "message": "ค่า {name} ที่โปรเจกต์ {project} เก็บไว้ไม่ใช่ URL ของ webhook ของ {service} ตั้งใหม่ที่หน้า Secrets ของโปรเจกต์นั้น"
             },

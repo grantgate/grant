@@ -12,6 +12,7 @@ import {
 } from '@grantgate/core'
 import type { CardRecord, JobRow } from '@grantgate/db'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { watchedPace } from './channel-pace.fixtures.ts'
 import { DeferJob, PermanentJobError } from './jobs.ts'
 import { releaseCardHandler } from './release-cards.ts'
 import { type RunCardOptions, runCardHandler } from './run-cards.ts'
@@ -281,6 +282,34 @@ describe('a run that waits for approval', () => {
         expect(sent[1]?.card).toContain('Queued')
         // Nothing is left to decide.
         expect(links()).toEqual([])
+    })
+
+    it('asks the pace of a chat for the channel of its own project, as a webhook card is sent', async () => {
+        const { pace, asked } = watchedPace()
+        const of = (call: string) => asked.filter(([name]) => name === call).map(([, id]) => id)
+        await configured('webhook')
+        const runId = await waiting()
+
+        failPost = new ConnectorError('rate_limited', 'Chat asked to wait', {
+            retryable: true,
+            sentToProvider: 'no',
+            retryAfterMs: 30_000
+        })
+        // Held, the channel is moved to a job of its own.
+        await show(runId, { pace })
+        const held = (await store.listJobs()).find((item) => 'limitedSince' in (item.payload as object))
+        // Run before its time, it waits without asking the chat.
+        await expect(run(held as JobRow, { pace })).rejects.toBeInstanceOf(DeferJob)
+        expect(sent).toEqual([])
+
+        const later = vi.spyOn(clock, 'now').mockReturnValue(after(60))
+        await run(held as JobRow, { pace })
+        later.mockRestore()
+        expect(sent).toMatchObject([{ op: 'post' }])
+
+        expect(of('limited')).toEqual([projectId])
+        expect(of('sent')).toEqual([projectId])
+        expect(new Set(of('left'))).toEqual(new Set([projectId]))
     })
 
     it.each([
@@ -1306,7 +1335,10 @@ describe('a card that says it already', () => {
 })
 
 /** The card job of the release, on the same store. */
-const releaseJob = (options: { runActions?: boolean } = {}, payload: unknown = { releaseId }) =>
+const releaseJob = (
+    options: Pick<RunCardOptions, 'pace'> & { runActions?: boolean } = {},
+    payload: unknown = { releaseId }
+) =>
     releaseCardHandler({
         ...options,
         store,
@@ -1910,6 +1942,22 @@ describe('a project that is restored', () => {
         expect(failUpdate).toBeUndefined()
         expect(warnings).toContain('a release card could not be updated, and none is posted for this')
         expect(await card(releaseCardKey(releaseId))).toMatchObject([{ platformRef: null }])
+    })
+
+    it('asks the pace of a chat for its own project where a release card takes a run’s news', async () => {
+        const { pace, asked } = watchedPace()
+        await releaseJob({ pace })
+        const runId = await approved()
+        started(runId)
+        await show(runId, { pace })
+        asked.length = 0
+        sent = []
+
+        await releaseJob({ pace }, { releaseId, channels: ['releases'], redraw: true })
+
+        expect(sent).toMatchObject([{ op: 'update' }])
+        expect(asked.map(([call]) => call)).toEqual(['left', 'sent'])
+        expect(new Set(asked.map(([, id]) => id))).toEqual(new Set([projectId]))
     })
 
     it('posts nothing where the card can no longer be edited where it is', async () => {

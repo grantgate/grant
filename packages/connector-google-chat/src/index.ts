@@ -187,6 +187,7 @@ export const googleChat: ConnectorModule = {
         const spaces = account.some(({ status }) => status === 'ok')
             ? [await spacesCheck(ctx, new ChatClient(ctx, clientEmailOf(ctx.connection.config)))]
             : []
+        const channelsRead = uses?.read ?? uses?.channels.length ?? 0
         // Reaching a limit says nothing wrong of the connection.
         const limits = [
             ...(targets.length > checked.length
@@ -200,8 +201,8 @@ export const googleChat: ConnectorModule = {
             ...(uses?.more
                 ? [
                       said('google_chat.check.channels_unread', {
-                          params: { read: uses.channels.length },
-                          message: `Channels after the first ${uses.channels.length} were not read, so where they send is not checked.`
+                          params: { read: channelsRead },
+                          message: `Channels after the first ${channelsRead} were not read, so where they send is not checked.`
                       })
                   ]
                 : [])

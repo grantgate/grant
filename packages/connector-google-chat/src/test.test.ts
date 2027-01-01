@@ -342,6 +342,14 @@ describe('the channels that send through the connection', () => {
         })
     })
 
+    it('counts among those read the channels its caller judged itself', async () => {
+        const uses = { ...sendingTo(['spaces/AAAA']), more: true, read: 500 }
+
+        expect((await test(await setUp(), uses)).at(-1)?.message).toBe(
+            'Channels after the first 500 were not read, so where they send is not checked.'
+        )
+    })
+
     it('asks about a few spaces at once, and keeps their order', async () => {
         const spaces = numbered(12)
         const context = await setUp({ spaces })
