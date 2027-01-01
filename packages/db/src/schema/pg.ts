@@ -544,6 +544,8 @@ export const connection = pgTable(
         config: jsonb('config').notNull().default({}),
         status: text('status').notNull().default('pending'),
         statusDetail: text('status_detail'),
+        // What names the sentences of `statusDetail`, as JSON: null where nothing does.
+        statusWords: text('status_words'),
         connectorVersion: text('connector_version').notNull(),
         lastCheckedAt: timestamp('last_checked_at', tz),
         createdBy: uuid('created_by'),

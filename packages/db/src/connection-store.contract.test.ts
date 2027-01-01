@@ -152,6 +152,7 @@ describe.each(harnesses)('ConnectionStore on %s', (_name, make) => {
             config: { appId: 12345, owner: 'acme' },
             status: 'pending',
             statusDetail: null,
+            statusWords: null,
             connectorVersion: '0.1.0',
             lastCheckedAt: null,
             createdBy: user,
@@ -582,12 +583,14 @@ describe.each(harnesses)('ConnectionStore on %s', (_name, make) => {
                 rowVersion: 1,
                 status: 'degraded',
                 detail: 'The App is not installed anywhere yet.',
+                words: { message: [{ id: 'github.not_installed_anywhere' }] },
                 checkedAt: clock.now()
             })
         ).toBe(true)
         expect(await store.getConnection({ orgId: org }, input.id)).toMatchObject({
             status: 'degraded',
             statusDetail: 'The App is not installed anywhere yet.',
+            statusWords: { message: [{ id: 'github.not_installed_anywhere' }] },
             lastCheckedAt: clock.now(),
             rowVersion: 1,
             updatedAt: input.now
@@ -603,6 +606,33 @@ describe.each(harnesses)('ConnectionStore on %s', (_name, make) => {
 
         expect(await store.recordConnectionStatus({ orgId: ids.next() }, input.id, result)).toBe(false)
         expect(await store.recordConnectionStatus({ orgId: org }, 'not-a-uuid', result)).toBe(false)
+    })
+
+    // As a server of the version before does in a rolling upgrade, or after going back to it.
+    scenario('names nothing once something else has written the detail', async () => {
+        const input = connection()
+        await store.createConnection(input)
+        await store.recordConnectionStatus({ orgId: org }, input.id, {
+            rowVersion: 1,
+            status: 'error',
+            detail: 'The key was refused.',
+            words: { id: 'github.app_refused' },
+            checkedAt: clock.now()
+        })
+        const read = async () => {
+            const row = await store.getConnection({ orgId: org }, input.id)
+
+            return [row?.statusDetail, row?.statusWords]
+        }
+        expect(await read()).toEqual(['The key was refused.', { id: 'github.app_refused' }])
+
+        for (const detail of ['Another sentence.', null]) {
+            await past(sql`UPDATE connection SET status_detail = ${detail} WHERE id = ${input.id}`)
+            expect(await read()).toEqual([detail, null])
+        }
+        // Words stored with no detail beside them name no sentence.
+        await past(sql`UPDATE connection SET status_words = '{"words":{"id":"x"}}' WHERE id = ${input.id}`)
+        expect(await read()).toEqual([null, null])
     })
 
     scenario('records nothing a test found about a version since changed', async () => {
@@ -633,8 +663,9 @@ describe.each(harnesses)('ConnectionStore on %s', (_name, make) => {
             await store.createConnection(input)
             await store.recordConnectionStatus({ orgId: org }, input.id, {
                 rowVersion: 1,
-                status: 'ok',
-                detail: null,
+                status: 'error',
+                detail: 'The key was refused.',
+                words: { id: 'github.app_refused' },
                 checkedAt: clock.now()
             })
             expect(await store.updateConnection({ orgId: org }, update(input.id, change))).toEqual(
@@ -643,6 +674,7 @@ describe.each(harnesses)('ConnectionStore on %s', (_name, make) => {
             expect(await store.getConnection({ orgId: org }, input.id)).toMatchObject({
                 status: 'pending',
                 statusDetail: null,
+                statusWords: null,
                 lastCheckedAt: null
             })
         }

@@ -1,0 +1,1 @@
+ALTER TABLE `connection` ADD `status_words` text;
