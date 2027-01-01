@@ -1339,12 +1339,78 @@ describe("a project's secrets over HTTP", () => {
             expect(await names()).toEqual([])
         })
 
+        it('is deleted where the only published channel of the name has no connection', async () => {
+            await publish(
+                undefined,
+                documentWith([], [{ id: 'dummy', kind: 'webhook', target: 'ROOM_HOOK' }])
+            )
+
+            expect((await remove(owner, await set())).status).toBe(204)
+        })
+
+        it('is kept while a channel or an action reads it, where a connector has both', async () => {
+            const http = CONNECTORS.get('http')
+            const google = CONNECTORS.get('google_chat')
+
+            if (!http || !google?.notifier) throw new Error('expected the two connectors')
+
+            const both = build({
+                registry: new Map(CONNECTORS).set('http', { ...http, notifier: google.notifier })
+            })
+            const save = (who: Who, name: string) =>
+                request(who, 'PUT', at(name), { value: HOOK, connectionRowVersion: 1, replaces: null }, both)
+            const deletion = async (name: string) => {
+                const { id, version, fingerprint } = (await (await save(owner, name)).json()) as Value
+                const query = `?id=${id}&version=${version}&fingerprint=${fingerprint}`
+
+                return (await request(owner, 'DELETE', `${at(name)}${query}`, undefined, both)).json()
+            }
+            const channels = [{ ...channel(), connection: api }]
+
+            await publish(undefined, documentWith(undefined, channels))
+
+            // What such a connection keeps is held to the rules of an address.
+            expect(await (await save(await holding('builder'), 'ROOM_HOOK')).json()).toMatchObject({
+                words: { id: 'auth.forbidden.channel_address' }
+            })
+            expect(await deletion('ROOM_HOOK')).toMatchObject({
+                words: { id: 'secret.in_use_by_channel' }
+            })
+            expect(await deletion('STAGING_TOKEN')).toMatchObject({
+                words: { id: 'secret.in_use', params: { name: 'STAGING_TOKEN' } }
+            })
+        })
+
         it('says the connection changed without speaking of an address it does not show', async () => {
             expect(await (await hook(owner, 'ROOM_HOOK', { connectionRowVersion: 7 })).json()).toMatchObject({
                 status: 409,
                 code: 'connection.changed',
                 words: { id: 'connection.changed.secret_address' }
             })
+        })
+
+        it('says the same of one that changed between the checks and the write', async () => {
+            const renamed = build({
+                store: {
+                    ...store,
+                    writeProjectSecret: async (scope, write) => {
+                        await request(owner, 'PATCH', `/connections/${chat}`, {
+                            rowVersion: 1,
+                            name: 'rooms'
+                        })
+
+                        return store.writeProjectSecret(scope, write)
+                    }
+                }
+            })
+            const body = { value: HOOK, connectionRowVersion: 1, replaces: null }
+            const refused = await request(owner, 'PUT', at('ROOM_HOOK', chat), body, renamed)
+
+            expect(await refused.json()).toMatchObject({
+                status: 409,
+                words: { id: 'connection.changed.secret_address' }
+            })
+            expect(await names()).toEqual([])
         })
 
         it('is listed with the channels that post to it, and tells a builder they cannot change it', async () => {

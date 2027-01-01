@@ -1059,7 +1059,7 @@ function ConfigEditor({
     )
 }
 
-/** A value of the project's own that would newly be sent (CFG-719): it has a list and a tick of its own. */
+/** A value of the project's own that would newly be used (CFG-719): it has a list and a tick of its own. */
 const isValue = (issue: ConfigIssue) => issue.code === 'CFG-719'
 
 /** What of the findings shown was said to be read, as publishing and approving take it. */

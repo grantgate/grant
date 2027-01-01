@@ -223,13 +223,18 @@ describe('the address a webhook channel reads', () => {
         expect(reads.channelPlaces).toEqual([])
     })
 
-    it('may be any connection’s while the channel’s is not chosen', () => {
-        for (const connection of [undefined, '${CONNECTION_CHAT}']) {
-            const reads = secretReads([posting([channel({ connection })])])
+    it('may be any connection’s while an import is yet to fill the channel’s in', () => {
+        const reads = secretReads([posting([channel({ connection: '${CONNECTION_CHAT}' })])])
 
-            expect(reads.channelOf(OTHER, 'ROOM_HOOK')).toEqual(guarded)
-            expect(reads.channelPlaces).toEqual([])
-        }
+        expect(reads.channelOf(OTHER, 'ROOM_HOOK')).toEqual(guarded)
+        expect(reads.channelPlaces).toEqual([])
+    })
+
+    it('is no connection’s where the channel has none: it gets no cards', () => {
+        const reads = secretReads([posting([channel({ connection: undefined })])])
+
+        expect(reads.channelOf(HERE, 'ROOM_HOOK')).toEqual(unread)
+        expect(reads.channelPlaces).toEqual([])
     })
 
     it('is each connection and name once', () => {

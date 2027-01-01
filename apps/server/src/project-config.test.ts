@@ -2463,6 +2463,191 @@ describe('projects and their configuration over HTTP', () => {
             expect((await publish(owner, await tagOf(owner))).status).toBe(200)
         })
 
+        it('warns at validate, publish and approval of a webhook channel nothing has an address for', async () => {
+            const owner = person('owner')
+            await create(owner)
+            const connection = ids.next()
+            await store.createConnection({
+                id: connection,
+                orgId: org,
+                kind: 'google_chat',
+                name: 'Chat',
+                config: {},
+                connectorVersion: '0.1.0',
+                createdBy: owner.id,
+                now,
+                secrets: []
+            })
+            const posting = documentOf('web', (document) => {
+                document.channels = [
+                    { id: 'releases', kind: 'google_chat', mode: 'webhook', connection, target: 'ROOM_HOOK' }
+                ]
+            })
+            expect((await write(owner, posting)).status).toBe(201)
+            const warned = async () => {
+                const checked = (await (await call(owner, 'POST', '/web/config/validate')).json()) as {
+                    valid: boolean
+                    warnings: { code: string; path: string }[]
+                }
+                expect(checked.valid).toBe(true)
+                return checked.warnings.filter(({ code }) => code === 'CFG-720').map(({ path }) => path)
+            }
+
+            expect(await warned()).toEqual(['channels[releases].target'])
+            const refused = await publish(owner, await tagOf(owner), false)
+            expect(await refused.json()).toMatchObject({
+                code: 'config.unacknowledged_warnings',
+                warnings: expect.arrayContaining([expect.objectContaining({ code: 'CFG-720' })])
+            })
+
+            const projectId = (await store.findProject(org, 'web'))?.id as string
+            const secret = {
+                id: ids.next(),
+                name: 'ROOM_HOOK',
+                version: 1,
+                ciphertext: 'v1.nonce.value',
+                wrappedDek: 'v1.nonce.dek',
+                kekId: 'a1b2c3d4e5f60718',
+                fingerprint: '0a1b2c3d'
+            }
+            const kept = { projectId, connectionId: connection, connectionRowVersion: 1, secret }
+            expect(await store.writeProjectSecret({ orgId: org }, { ...kept, by: owner.id, now })).toBe(
+                'written'
+            )
+
+            expect(await warned()).toEqual([])
+            const published = await publish(owner, await tagOf(owner))
+            expect(published.status).toBe(200)
+
+            // Whoever approves is told it too, before their yes.
+            const admin = person('admin')
+            seatMember(store, { id: ids.next(), userId: admin.id, organizationId: org, role: 'admin' })
+            const elsewhere = withProduction()
+            elsewhere.channels = [
+                { id: 'releases', kind: 'google_chat', mode: 'webhook', connection, target: 'OTHER_HOOK' }
+            ]
+            const { revisionId: base } = (await published.json()) as { revisionId: string }
+            expect((await write(owner, elsewhere, undefined, 'web', base)).status).toBe(201)
+            const submitted = await publish(owner, await tagOf(owner))
+            expect(submitted.status).toBe(202)
+            const { revisionId } = (await submitted.json()) as { revisionId: string }
+            const etag = await tagOf(admin)
+            const unseen = await decide(admin, revisionId, 'approve', etag)
+            expect(await unseen.json()).toMatchObject({
+                code: 'config.unacknowledged_warnings',
+                warnings: expect.arrayContaining([expect.objectContaining({ code: 'CFG-720' })])
+            })
+            const yes = await decide(admin, revisionId, 'approve', etag, { acknowledgeWarnings: true })
+            expect(yes.status).toBe(200)
+        })
+
+        it('asks to confirm a kept address that channels would newly post to beside a protected environment', async () => {
+            const owner = person('owner')
+            await create(owner)
+            const connection = ids.next()
+            await store.createConnection({
+                id: connection,
+                orgId: org,
+                kind: 'google_chat',
+                name: 'Chat',
+                config: {},
+                connectorVersion: '0.1.0',
+                createdBy: owner.id,
+                now,
+                secrets: []
+            })
+            const projectId = (await store.findProject(org, 'web'))?.id as string
+            const secret = {
+                id: ids.next(),
+                name: 'ROOM_HOOK',
+                version: 1,
+                ciphertext: 'v1.nonce.value',
+                wrappedDek: 'v1.nonce.dek',
+                kekId: 'a1b2c3d4e5f60718',
+                fingerprint: '0a1b2c3d'
+            }
+            const kept = { projectId, connectionId: connection, connectionRowVersion: 1, secret }
+            await store.writeProjectSecret({ orgId: org }, { ...kept, by: owner.id, now })
+            const posting = withProduction()
+            posting.channels = [
+                { id: 'releases', kind: 'google_chat', mode: 'webhook', connection, target: 'ROOM_HOOK' }
+            ]
+            expect((await write(owner, posting)).status).toBe(201)
+
+            const refused = await publish(owner, await tagOf(owner))
+            const told = (await refused.json()) as {
+                code: string
+                confirmProductionValues: string
+                warnings: { code: string; path: string }[]
+            }
+
+            expect(told.code).toBe('config.unconfirmed_values')
+            expect(told.warnings.filter(({ code }) => code === 'CFG-719')).toMatchObject([
+                { path: 'channels[releases].target' }
+            ])
+        })
+
+        it('is not silenced by a channel of the same name that has no connection and gets no cards', async () => {
+            const owner = person('owner')
+            const admin = person('admin')
+            await create(owner)
+            seatMember(store, { id: ids.next(), userId: admin.id, organizationId: org, role: 'admin' })
+            const connection = ids.next()
+            await store.createConnection({
+                id: connection,
+                orgId: org,
+                kind: 'google_chat',
+                name: 'Chat',
+                config: {},
+                connectorVersion: '0.1.0',
+                createdBy: owner.id,
+                now,
+                secrets: []
+            })
+            const projectId = (await store.findProject(org, 'web'))?.id as string
+            const secret = {
+                id: ids.next(),
+                name: 'ROOM_HOOK',
+                version: 1,
+                ciphertext: 'v1.nonce.value',
+                wrappedDek: 'v1.nonce.dek',
+                kekId: 'a1b2c3d4e5f60718',
+                fingerprint: '0a1b2c3d'
+            }
+            const kept = { projectId, connectionId: connection, connectionRowVersion: 1, secret }
+            await store.writeProjectSecret({ orgId: org }, { ...kept, by: owner.id, now })
+            // A `webhook` channel needs no connection, and gets no cards without one.
+            const dummy = { id: 'dummy', kind: 'webhook', target: 'ROOM_HOOK' }
+            const first = withProduction()
+            first.channels = [dummy]
+            expect((await write(owner, first)).status).toBe(201)
+            const submitted = await publish(owner, await tagOf(owner))
+            expect(submitted.status).toBe(202)
+            const { revisionId } = (await submitted.json()) as { revisionId: string }
+            const approved = await decide(admin, revisionId, 'approve', await tagOf(admin), {
+                acknowledgeWarnings: true
+            })
+            expect(approved.status).toBe(200)
+
+            const posting = withProduction()
+            posting.channels = [
+                dummy,
+                { id: 'releases', kind: 'google_chat', mode: 'webhook', connection, target: 'ROOM_HOOK' }
+            ]
+            expect((await write(owner, posting, undefined, 'web', revisionId)).status).toBe(201)
+
+            const refused = await publish(owner, await tagOf(owner))
+            const told = (await refused.json()) as {
+                code: string
+                warnings: { code: string; path: string }[]
+            }
+
+            expect(told.code).toBe('config.unconfirmed_values')
+            expect(told.warnings.filter(({ code }) => code === 'CFG-719')).toMatchObject([
+                { path: 'channels[releases].target' }
+            ])
+        })
+
         /** A value of the project's own, set while no action reached production with it. */
         async function valueKept() {
             const owner = person('owner')

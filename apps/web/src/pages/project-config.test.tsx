@@ -773,7 +773,7 @@ describe('a project configuration', () => {
         await press('Check')
 
         const said = container.textContent ?? ''
-        const title = 'A protected environment would newly be sent these values of the project’s own'
+        const title = 'These values of the project’s own would newly be used for a protected environment'
         expect(said).toContain(title)
         expect(said.indexOf(title)).toBeLessThan(said.indexOf('Warnings'))
         expect(said.indexOf('own value of `TOKEN`')).toBeLessThan(said.indexOf('No channel'))
