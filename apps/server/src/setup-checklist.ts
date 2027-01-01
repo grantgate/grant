@@ -22,6 +22,7 @@ import type {
     ReleaseStore,
     RevisionRow
 } from '@grantgate/db'
+import { said } from '@grantgate/words'
 import { Hono } from 'hono'
 import type { z } from 'zod'
 import { describe } from './api-docs.ts'
@@ -440,7 +441,15 @@ export function setupChecklistRoutes(ports: SetupChecklistOptions): Hono {
             const detail = `The checklist is read at most ${CHECKLIST_PER_MINUTE} times a minute for one person. Wait a minute, then load it again.`
             return problem(
                 c,
-                { status: 429, code: 'rate_limited', title: 'Asked too often', detail },
+                {
+                    status: 429,
+                    code: 'rate_limited',
+                    ...said('rate_limited.checklist', {
+                        params: { max: CHECKLIST_PER_MINUTE },
+                        title: 'Asked too often',
+                        detail
+                    })
+                },
                 { 'retry-after': '60' }
             )
         }

@@ -1320,7 +1320,7 @@ export const SAYINGS = {
     'invitation.refused.again': { fields: titled, params: {} },
     'invitation.refused.library': { fields: titled, params: { why: 'quoted' } },
     'not_found.invitation': { fields: titled, params: {} },
-    'rate_limited.invitation_link': { fields: titled, params: {} },
+    'rate_limited.wait_minute': { fields: titled, params: {} },
     'auth.unauthenticated.invitation': { fields: titled, params: {} },
     'invitation.unusable': { fields: titled, params: {} },
     'invitation.other_address': { fields: titled, params: { email: 'string' } },
@@ -1336,5 +1336,18 @@ export const SAYINGS = {
     'auth.passkey_of_another_account': { fields: ['detail'], params: {} },
     'auth.invalid_id': { fields: ['detail'], params: { key: 'string' } },
     'auth.last_owner.leave': { fields: ['detail'], params: {} },
-    'auth.last_owner.role': { fields: ['detail'], params: {} }
+    'auth.last_owner.role': { fields: ['detail'], params: {} },
+    // First setup
+    'setup.completed': { fields: hinted, params: {} },
+    'setup.invalid_token.expired': { fields: hinted, params: {} },
+    'setup.invalid_token.missing': { fields: hinted, params: {} },
+    'setup.invalid_organization.name': { fields: hinted, params: { max: 'number' } },
+    'setup.invalid_organization.slug': { fields: hinted, params: { max: 'number' } },
+    'setup.invalid_organization.both': { fields: hinted, params: { nameMax: 'number', slugMax: 'number' } },
+    'setup.passkey_required': { fields: hinted, params: {} },
+    'setup.slug_taken': { fields: hinted, params: { slug: 'string' } },
+    'auth.unauthenticated.setup': { fields: titled, params: {} },
+    'request.too_large.setup': { fields: titled, params: {} },
+    'validation.failed.setup_body': { fields: titled, params: {} },
+    'rate_limited.checklist': { fields: titled, params: { max: 'number' } }
 } as const satisfies Record<string, Saying>

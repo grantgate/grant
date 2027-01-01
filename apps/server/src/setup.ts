@@ -7,9 +7,11 @@ import {
     checkSetupToken,
     completeSetup,
     type IdGenerator,
+    missingSetupTokenError,
     type SetupError,
     type SetupPorts
 } from '@grantgate/core'
+import { said } from '@grantgate/words'
 import { type Context, Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { z } from 'zod'
@@ -27,14 +29,6 @@ const BEARER = /^Bearer +(\S+)$/i
 
 /** 5 per minute per address (09 §17). */
 export const SETUP_RATE = { max: 5, windowMs: 60_000 } as const
-
-const TITLES: Record<SetupError['code'], string> = {
-    'setup.completed': 'Already set up',
-    'setup.invalid_token': 'Setup token not valid',
-    'setup.invalid_organization': 'Organization not valid',
-    'setup.passkey_required': 'Passkey required',
-    'setup.slug_taken': 'URL name taken'
-}
 
 /** Setup finished: whose first organization it was, and who finished it. */
 export type SetupCompletedEvent = { userId: string; organizationId: string } & Caller
@@ -58,9 +52,10 @@ const fail = (c: Context, error: SetupError, headers: Record<string, string> = {
         {
             status: error.status,
             code: error.code,
-            title: TITLES[error.code],
+            title: error.title,
             detail: error.message,
             ...(error.hint && { hint: error.hint }),
+            ...(error.words && { words: error.words }),
             ...(error.details !== undefined && { details: error.details })
         },
         error.status === 401 ? { 'www-authenticate': 'Bearer', ...headers } : headers
@@ -82,8 +77,10 @@ export function setupRoutes(options: SetupRouteOptions): Hono {
                 {
                     status: 429,
                     code: 'rate_limited',
-                    title: 'Too many requests',
-                    detail: 'Wait a minute, then try again.'
+                    ...said('rate_limited.wait_minute', {
+                        title: 'Too many requests',
+                        detail: 'Wait a minute, then try again.'
+                    })
                 },
                 { 'retry-after': '60' }
             )
@@ -96,17 +93,13 @@ export function setupRoutes(options: SetupRouteOptions): Hono {
         problem(c, {
             status: 401,
             code: 'auth.unauthenticated',
-            title: 'Sign in first',
-            detail: 'Sign in, then finish setup: the person who signs in becomes the instance admin.'
+            ...said('auth.unauthenticated.setup', {
+                title: 'Sign in first',
+                detail: 'Sign in, then finish setup: the person who signs in becomes the instance admin.'
+            })
         })
     const tokenOf = (c: Context) => BEARER.exec(c.req.header('authorization') ?? '')?.[1]
-    const missingToken = (c: Context) =>
-        fail(c, {
-            code: 'setup.invalid_token',
-            status: 401,
-            message: 'Send the setup token as "Authorization: Bearer grant_setup_…".',
-            hint: 'Open the setup URL from the server log.'
-        })
+    const missingToken = (c: Context) => fail(c, missingSetupTokenError)
 
     app.get('/', describe(api.setupState))
     app.get('/', async (c) => {
@@ -132,8 +125,10 @@ export function setupRoutes(options: SetupRouteOptions): Hono {
                 problem(c, {
                     status: 413,
                     code: 'request.too_large',
-                    title: 'Body too large',
-                    detail: 'A setup body may be at most 8 KB.'
+                    ...said('request.too_large.setup', {
+                        title: 'Body too large',
+                        detail: 'A setup body may be at most 8 KB.'
+                    })
                 })
         }),
         async (c) => {
@@ -167,8 +162,10 @@ export function setupRoutes(options: SetupRouteOptions): Hono {
                 return problem(c, {
                     status: 422,
                     code: 'validation.failed',
-                    title: 'Invalid setup body',
-                    detail: 'Send {"organization": {"name": "…", "slug": "…"}}.',
+                    ...said('validation.failed.setup_body', {
+                        title: 'Invalid setup body',
+                        detail: 'Send {"organization": {"name": "…", "slug": "…"}}.'
+                    }),
                     errors: parsed.issues
                 })
             }

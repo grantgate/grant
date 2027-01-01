@@ -405,7 +405,10 @@ describe('the setup checklist of a project', () => {
 
         const over = await mine()
 
-        expect(over).toMatchObject({ http: 429, body: { code: 'rate_limited' } })
+        expect(over).toMatchObject({
+            http: 429,
+            body: { code: 'rate_limited', words: { id: 'rate_limited.checklist', params: { max: 30 } } }
+        })
         expect(over.headers.get('retry-after')).toBe('60')
         passed.ms = 60_000
         expect((await mine()).http).toBe(200)

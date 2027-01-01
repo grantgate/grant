@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // First-run setup (.plan/12 §3.1, D-12.24) against an in-memory repository.
 
+import { untold } from '@grantgate/words/testing'
 import { describe, expect, it } from 'vitest'
 import {
     type CompleteSetupWrite,
@@ -9,7 +10,14 @@ import {
     type SetupTokenRecord,
     type SetupTokens
 } from './ports.ts'
-import { checkSetupToken, completeSetup, SETUP_TOKEN_TTL_MS, startSetup } from './setup.ts'
+import {
+    checkSetupToken,
+    completeSetup,
+    missingSetupTokenError,
+    SETUP_TOKEN_TTL_MS,
+    type SetupError,
+    startSetup
+} from './setup.ts'
 
 const PRESET = `grant_setup_${'p'.repeat(49)}`
 
@@ -99,6 +107,14 @@ const pending = async (s: ReturnType<typeof setup>, preset?: string) => {
     }
 
     return started
+}
+
+/** What names a refusal, whose parameters tell nothing its English does not. */
+function named(result: { ok: boolean; error?: SetupError }) {
+    const { title, message: detail, hint, words } = result.error as SetupError
+    expect(untold({ words, title, detail, hint })).toEqual([])
+
+    return (words as { id: string } | undefined)?.id
 }
 
 describe('startSetup', () => {
@@ -232,6 +248,7 @@ describe('completeSetup', () => {
                 details: { issues: fields.map((field) => ({ field })) }
             }
         })
+        expect(named(result)).toBe(`setup.invalid_organization.${fields.length > 1 ? 'both' : fields[0]}`)
         expect(s.writes).toEqual([])
     })
 
@@ -239,10 +256,12 @@ describe('completeSetup', () => {
         const s = setup()
         const { token } = await pending(s)
 
-        expect(await s.finish(token, { passkeyMissing: true })).toMatchObject({
+        const refused = await s.finish(token, { passkeyMissing: true })
+        expect(refused).toMatchObject({
             ok: false,
             error: { code: 'setup.passkey_required', status: 409 }
         })
+        expect(named(refused)).toBe('setup.passkey_required')
         expect(await s.finish(token)).toMatchObject({ ok: true })
     })
 
@@ -259,10 +278,9 @@ describe('completeSetup', () => {
         const s = setup()
 
         s.slugs.add('acme')
-        expect(await s.finish((await pending(s)).token)).toMatchObject({
-            ok: false,
-            error: { code: 'setup.slug_taken', status: 409 }
-        })
+        const refused = await s.finish((await pending(s)).token)
+        expect(refused).toMatchObject({ ok: false, error: { code: 'setup.slug_taken', status: 409 } })
+        expect(named(refused)).toBe('setup.slug_taken')
     })
 
     it('says the token expired when it ran out between the check and the write', async () => {
@@ -274,6 +292,17 @@ describe('completeSetup', () => {
             s.advance(SETUP_TOKEN_TTL_MS)
             return write({ ...input, now: s.ports.clock.now() })
         }
-        expect(await s.finish(token)).toMatchObject({ ok: false, error: { code: 'setup.invalid_token' } })
+        const refused = await s.finish(token)
+        expect(refused).toMatchObject({ ok: false, error: { code: 'setup.invalid_token' } })
+        expect(named(refused)).toBe('setup.invalid_token.expired')
+        expect(named({ ok: false, error: missingSetupTokenError })).toBe('setup.invalid_token.missing')
+    })
+
+    it('names that setup is done', async () => {
+        const s = setup()
+        const { token } = await pending(s)
+        expect((await s.finish(token)).ok).toBe(true)
+
+        expect(named(await checkSetupToken(s.ports, token))).toBe('setup.completed')
     })
 })
