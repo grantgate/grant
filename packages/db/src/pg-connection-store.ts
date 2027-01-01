@@ -16,8 +16,10 @@ import {
     type NewConnection,
     pickInbound,
     readProjectIds,
+    readWords,
     type SealedSecretRow,
     type SecretMeta,
+    storedWords,
     untested
 } from './connection-store.ts'
 import type { PgDb, Tx } from './pg-store.ts'
@@ -32,6 +34,7 @@ type Row = Omit<typeof connection.$inferSelect, 'projectIds'> & { projectIds: st
 const toRow = ({ opToken: _token, ...row }: Row, secrets: SecretMeta[]): ConnectionRow => ({
     ...row,
     projectIds: readProjectIds(row.projectIds),
+    statusWords: readWords(row.statusWords, row.statusDetail),
     config: row.config as Record<string, unknown>,
     status: row.status as ConnectionStatus,
     secrets
@@ -279,6 +282,7 @@ export function createPgConnectionStore(db: PgDb): ConnectionStore {
                         ...(untested(update) && {
                             status: sql`CASE WHEN ${connection.status} = 'disabled' THEN ${connection.status} ELSE 'pending' END`,
                             statusDetail: null,
+                            statusWords: null,
                             lastCheckedAt: null
                         }),
                         rowVersion: sql`${connection.rowVersion} + 1`,
@@ -375,14 +379,17 @@ export function createPgConnectionStore(db: PgDb): ConnectionStore {
             return { status: found ? ('in_use' as const) : ('not_found' as const), projectSecrets: [] }
         },
 
-        async recordConnectionStatus(scope: OrgScope, id: string, { rowVersion, status, detail, checkedAt }) {
+        async recordConnectionStatus(scope: OrgScope, id: string, result) {
+            const { rowVersion, status, detail, checkedAt } = result
+            const words = storedWords(detail, result.words)
+
             if (!isUuid(scope.orgId) || !isUuid(id)) {
                 return false
             }
 
             const updated = await db
                 .update(connection)
-                .set({ status, statusDetail: detail, lastCheckedAt: checkedAt })
+                .set({ status, statusDetail: detail, statusWords: words, lastCheckedAt: checkedAt })
                 .where(
                     and(
                         eq(connection.orgId, scope.orgId),

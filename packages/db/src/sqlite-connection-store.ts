@@ -17,8 +17,10 @@ import {
     type NewConnection,
     pickInbound,
     readProjectIds,
+    readWords,
     type SealedSecretRow,
     type SecretMeta,
+    storedWords,
     untested
 } from './connection-store.ts'
 import { projectScopeEnding, removalOf } from './project-secret-store.ts'
@@ -35,6 +37,7 @@ const toRow = (row: Row, secrets: SecretMeta[]): ConnectionRow => ({
     config: JSON.parse(row.config) as Record<string, unknown>,
     status: row.status as ConnectionStatus,
     statusDetail: row.statusDetail,
+    statusWords: readWords(row.statusWords, row.statusDetail),
     connectorVersion: row.connectorVersion,
     lastCheckedAt: row.lastCheckedAt === null ? null : new Date(row.lastCheckedAt),
     createdBy: row.createdBy,
@@ -266,7 +269,8 @@ export function createSqliteConnectionStore(driver: SqliteDriver): ConnectionSto
                             ${
                                 untested(update)
                                     ? sql`status = CASE WHEN status = 'disabled' THEN status ELSE 'pending' END,
-                                          status_detail = NULL, last_checked_at = NULL,`
+                                          status_detail = NULL, status_words = NULL,
+                                          last_checked_at = NULL,`
                                     : sql``
                             }
                             row_version = row_version + 1, op_token = ${token}, updated_at = ${at}
@@ -376,11 +380,14 @@ export function createSqliteConnectionStore(driver: SqliteDriver): ConnectionSto
             return { status: found ? ('in_use' as const) : ('not_found' as const), projectSecrets: [] }
         },
 
-        async recordConnectionStatus(scope: OrgScope, id: string, { rowVersion, status, detail, checkedAt }) {
+        async recordConnectionStatus(scope: OrgScope, id: string, result) {
+            const { rowVersion, status, detail, checkedAt } = result
+            const words = storedWords(detail, result.words)
             const [changed] = await driver.atomic([
                 (db) =>
                     db.run(sql`
-                        UPDATE connection SET status = ${status}, status_detail = ${detail}, last_checked_at = ${iso(checkedAt)}
+                        UPDATE connection SET status = ${status}, status_detail = ${detail}, status_words = ${words},
+                                              last_checked_at = ${iso(checkedAt)}
                         WHERE org_id = ${sameId(scope.orgId)} AND id = ${sameId(id)} AND row_version = ${rowVersion}
                               AND status <> 'disabled'`)
             ])

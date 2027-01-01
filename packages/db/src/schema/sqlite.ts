@@ -542,6 +542,8 @@ export const connection = sqliteTable(
         config: text('config').notNull().default('{}'),
         status: text('status').notNull().default('pending'),
         statusDetail: text('status_detail'),
+        // What names the sentences of `statusDetail`, as JSON: null where nothing does.
+        statusWords: text('status_words'),
         connectorVersion: text('connector_version').notNull(),
         lastCheckedAt: text('last_checked_at'),
         createdBy: text('created_by'),

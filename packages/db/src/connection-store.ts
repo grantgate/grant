@@ -29,6 +29,22 @@ export interface SecretMeta {
     updatedAt: Date
 }
 
+/** What names `detail`, kept with it: a server that knows nothing of the column writes the detail alone. */
+export function storedWords(detail: string | null, words: unknown): string | null {
+    return words ? JSON.stringify({ detail, words }) : null
+}
+
+/** What is stored for `detail`: nothing where the detail is another by now, or where this is not JSON. */
+export function readWords(stored: string | null, detail: string | null): unknown {
+    try {
+        const kept = stored === null ? null : (JSON.parse(stored) as { detail?: unknown; words?: unknown })
+
+        return kept && detail !== null && kept.detail === detail ? (kept.words ?? null) : null
+    } catch {
+        return null
+    }
+}
+
 export interface ConnectionRow extends ConnectionLimits {
     id: string
     orgId: string
@@ -37,6 +53,8 @@ export interface ConnectionRow extends ConnectionLimits {
     config: Record<string, unknown>
     status: ConnectionStatus
     statusDetail: string | null
+    /** What names the sentences of `statusDetail`, as it was given; null where nothing does. */
+    statusWords?: unknown
     connectorVersion: string
     lastCheckedAt: Date | null
     createdBy: string | null
@@ -187,7 +205,14 @@ export interface ConnectionStore {
     recordConnectionStatus(
         scope: OrgScope,
         id: string,
-        result: { rowVersion: number; status: ConnectionStatus; detail: string | null; checkedAt: Date }
+        result: {
+            rowVersion: number
+            status: ConnectionStatus
+            detail: string | null
+            /** Names the sentences of `detail`: kept as JSON, and never read by the store. */
+            words?: unknown
+            checkedAt: Date
+        }
     ): Promise<boolean>
     /**
      * Connections of every organization that are due a health check (11 D-11.16): of these kinds, not turned
