@@ -19,7 +19,7 @@ import {
     type ProjectSecretRemoval,
     type SealedSecretRow
 } from '@grantgate/db'
-import { said, type Words } from '@grantgate/words'
+import { type Joined, said, type Words } from '@grantgate/words'
 import { type Context, Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { z } from 'zod'
@@ -318,6 +318,7 @@ export const connectionView = (
         protectedOnly: row.protectedOnly,
         status: row.status,
         statusDetail: row.statusDetail,
+        ...(row.statusWords ? { statusWords: row.statusWords as Words | Joined } : {}),
         connectorVersion: row.connectorVersion,
         lastCheckedAt: row.lastCheckedAt?.toISOString() ?? null,
         rowVersion: row.rowVersion,

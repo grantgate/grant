@@ -18,9 +18,9 @@ import {
     type SafeFetch
 } from '@grantgate/connector-sdk'
 import type { ConfigStore, ConnectionRow, ConnectionStore, ProjectSecretStore } from '@grantgate/db'
-import { said } from '@grantgate/words'
+import { type Joined, joined, said, type Words } from '@grantgate/words'
 import { keepsProjectSecrets } from './connection-form.ts'
-import { grantText, logFields, withCode } from './error-text.ts'
+import { errorFields, grantText, logFields, withCode } from './error-text.ts'
 import { projectSecretSlot } from './project-secret-vault.ts'
 import type { SecretVault } from './secret-vault.ts'
 
@@ -184,6 +184,24 @@ export function connectorContext(
             // so a caller deciding whether a message may already be there is not misled.
             const failed = `Grant could not open the ${whose}'s secret ${name}`
             const known = grantText(error)
+            const { code } = errorFields(error)
+            const id = `connection_check.secret_unopened.${whose}` as const
+            const named =
+                known !== undefined
+                    ? joined(
+                          [
+                              said(`${id}_for`, { params: { name }, message: `${failed}:` }),
+                              { message: known }
+                          ],
+                          []
+                      ).words
+                    : code === undefined
+                      ? said(id, { params: { name }, message: `${failed}.` }).words
+                      : said(`${id}_code`, {
+                            params: { name, code },
+                            message: withCode(`${failed}.`, error)
+                        }).words
+            const advice = unopened(whose)
 
             // Here, or nowhere: a check shows the ConnectorError below without logging it. The field is
             // `name` because the logger redacts a field whose name holds "secret".
@@ -199,7 +217,11 @@ export function connectorContext(
                 {
                     retryable: true,
                     sentToProvider: 'no',
-                    ...unopened(whose)
+                    hint: advice.hint,
+                    words: joined(
+                        [{ message: failed, words: named }],
+                        [{ hint: advice.hint, words: advice.words }]
+                    ).words
                 },
                 error
             )
@@ -254,10 +276,13 @@ export function connectorContext(
         const unsent = { retryable: false, sentToProvider: 'no' as const }
 
         if (projectId === undefined) {
-            return new ConnectorError('auth_failed', `The connection has no secret ${name}.`, {
-                ...unsent,
+            const { message, hint, words } = said('failure.secret_not_set', {
+                params: { name },
+                message: `The connection has no secret ${name}.`,
                 hint: `Set ${name} on the connection’s page.`
             })
+
+            return new ConnectorError('auth_failed', message, { ...unsent, hint, words })
         }
 
         const { message, hint, words } = said('failure.secret_missing', {
@@ -339,14 +364,42 @@ export interface TestResult {
     status: 'ok' | 'degraded' | 'error'
     /** The first problem found, for the connection list: a failure before a warning. */
     detail: string | null
+    /** What names the sentences of `detail`, where it is whole. */
+    words?: Words | Joined
     checks: HealthCheck[]
     checkedAt: Date
 }
 
-/** A test's failure as members read it: Grant's own words, or a fixed sentence. */
-const toldOf = (error: unknown) =>
-    grantText(error) ??
-    withCode('Grant met an unexpected error. Test again; if it keeps failing, see the server log.', error)
+/** The check of a test that threw: Grant's own words, or a fixed sentence, as members read it. */
+function unfinished(error: unknown): HealthCheck {
+    const prefix = said('connection_check.unfinished', { message: 'The test could not finish:' })
+    const { code } = errorFields(error)
+    const known = error instanceof ConnectorError ? error.message : grantText(error)
+    const met = 'Grant met an unexpected error. Test again; if it keeps failing, see the server log.'
+    const why =
+        known !== undefined
+            ? { message: known, words: error instanceof ConnectorError ? error.options.words : undefined }
+            : code === undefined
+              ? said('connection_check.met', { message: met })
+              : said('connection_check.met_code', { params: { code }, message: withCode(met, error) })
+    const advice = error instanceof ConnectorError ? error.options : undefined
+    const { message, hint, words } = joined(
+        [prefix, why],
+        advice?.hint === undefined ? [] : [{ hint: advice.hint, words: advice.words }]
+    )
+
+    return {
+        id: 'test',
+        status: 'fail',
+        message: `${message} ${hint}`.trim(),
+        ...(words && {
+            words: {
+                ...words,
+                ...(advice?.hint !== undefined && { hint: words.hint ?? [{ english: advice.hint }] })
+            }
+        })
+    }
+}
 
 /** At most `max` characters, never half of a surrogate pair (which cannot be stored). */
 const cut = (text: string, max: number) => Array.from(text).slice(0, max).join('')
@@ -411,7 +464,7 @@ export async function testConnection(
             connectionId: connection.id,
             ...logFields(error)
         })
-        checks = [{ id: 'test', status: 'fail', message: `The test could not finish: ${toldOf(error)}` }]
+        checks = [unfinished(error)]
     }
 
     // A connector may turn its cancelled requests into failed checks and return: still nothing found.
@@ -422,9 +475,14 @@ export async function testConnection(
     const failed = checks.find((check) => check.status === 'fail')
     const warned = checks.find((check) => check.status === 'warn')
 
+    const worst = failed ?? warned
+    const detail = worst ? cut(worst.message, 500) : null
+
     return {
         status: failed ? 'error' : warned ? 'degraded' : 'ok',
-        detail: (failed ?? warned) ? cut((failed ?? warned)?.message as string, 500) : null,
+        detail,
+        // A sentence that was cut is not the one its id names.
+        ...(worst?.words && detail === worst.message && { words: worst.words }),
         checks,
         checkedAt: options.clock.now()
     }

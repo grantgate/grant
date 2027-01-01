@@ -9,8 +9,8 @@ import {
     type ConnectorContext,
     ConnectorError,
     checkFailure,
-    type HealthCheck,
-    saidOf
+    checkSaid,
+    type HealthCheck
 } from '@grantgate/connector-sdk'
 import { GitHubClient, githubError, holdsRepositories } from './client.ts'
 
@@ -19,7 +19,7 @@ const CLOCK = /\b(iat|exp)\b|issued at|expiration time/i
 
 /** A refused request as a check: a passing problem warns, one with the connection fails. */
 function refused(id: string, error: ConnectorError): HealthCheck {
-    return { id, status: error.options.retryable ? 'warn' : 'fail', message: saidOf(error) }
+    return { id, status: error.options.retryable ? 'warn' : 'fail', ...checkSaid(error) }
 }
 
 /** What to do about an answer, by its status, where GitHub's own text does not say. */
@@ -171,7 +171,7 @@ export async function testGitHub(ctx: ConnectorContext): Promise<HealthCheck[]> 
     try {
         client = new GitHubClient(ctx)
     } catch (error) {
-        return [{ id: 'settings', status: 'fail', message: checkFailure(error, 'settings', ctx.log) }]
+        return [{ id: 'settings', status: 'fail', ...checkFailure(error, 'settings', ctx.log) }]
     }
 
     let jwt: string
@@ -179,7 +179,7 @@ export async function testGitHub(ctx: ConnectorContext): Promise<HealthCheck[]> 
     try {
         jwt = await client.appJwt({ fresh: true })
     } catch (error) {
-        return [{ id: 'private_key', status: 'fail', message: checkFailure(error, 'private_key', ctx.log) }]
+        return [{ id: 'private_key', status: 'fail', ...checkFailure(error, 'private_key', ctx.log) }]
     }
 
     const checks: HealthCheck[] = []
@@ -192,7 +192,7 @@ export async function testGitHub(ctx: ConnectorContext): Promise<HealthCheck[]> 
         return [
             error instanceof ConnectorError
                 ? refused('sign_in', error)
-                : { id: 'sign_in', status: 'fail', message: checkFailure(error, 'sign_in', ctx.log) }
+                : { id: 'sign_in', status: 'fail', ...checkFailure(error, 'sign_in', ctx.log) }
         ]
     }
 
@@ -252,7 +252,7 @@ export async function testGitHub(ctx: ConnectorContext): Promise<HealthCheck[]> 
             checks.push({
                 id: 'installed',
                 status: 'warn',
-                message: saidOf(await answerError(ctx, refusedWith, listing))
+                ...checkSaid(await answerError(ctx, refusedWith, listing))
             })
         } else {
             working = all.filter((each) => each.suspended_at == null)
@@ -288,7 +288,7 @@ export async function testGitHub(ctx: ConnectorContext): Promise<HealthCheck[]> 
             }
         }
     } catch (error) {
-        checks.push({ id: 'installed', status: 'warn', message: checkFailure(error, 'installed', ctx.log) })
+        checks.push({ id: 'installed', status: 'warn', ...checkFailure(error, 'installed', ctx.log) })
     }
 
     checks.push(...permissionChecks(about.permissions, working))
@@ -302,7 +302,7 @@ export async function testGitHub(ctx: ConnectorContext): Promise<HealthCheck[]> 
         checks.push({
             id: 'webhook_secret',
             status: 'fail',
-            message: checkFailure(error, 'webhook_secret', ctx.log)
+            ...checkFailure(error, 'webhook_secret', ctx.log)
         })
         return checks
     }

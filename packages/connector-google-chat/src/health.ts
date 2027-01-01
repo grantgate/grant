@@ -160,7 +160,7 @@ export async function spacesCheck(ctx: ConnectorContext, client: ChatClient): Pr
         return {
             id,
             status: 'warn',
-            message: `Grant could not list the spaces the app is in. ${checkFailure(error, id, ctx.log)}`
+            message: `Grant could not list the spaces the app is in. ${checkFailure(error, id, ctx.log).message}`
         }
     }
 

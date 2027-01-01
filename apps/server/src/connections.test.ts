@@ -1365,18 +1365,25 @@ describe('connections over HTTP', () => {
                 MODULES.get('github'),
                 { readConnectionSecret: () => Promise.reject(driverError()) },
                 "Grant could not open the connection's secret PRIVATE_KEY. (code ECONNREFUSED) If it keeps happening, check the database and GRANT_MASTER_KEY. A single damaged value is fixed by setting it again on the connection’s page.",
-                [{ msg: 'Could not open a connection’s secret', name: 'PRIVATE_KEY', ...DRIVER }]
+                [{ msg: 'Could not open a connection’s secret', name: 'PRIVATE_KEY', ...DRIVER }],
+                {
+                    message: [{ id: 'connection_check.secret_unopened.connection_code' }],
+                    hint: [{ id: 'failure.secret_unopened.connection' }]
+                }
             ],
             [
                 'a test that throws',
                 { ...MODULES.get('github'), test: () => Promise.reject(driverError()) } as ConnectorModule,
                 {},
                 'The test could not finish: Grant met an unexpected error. Test again; if it keeps failing, see the server log. (code ECONNREFUSED)',
-                [{ msg: 'A connection test could not finish', ...DRIVER }]
+                [{ msg: 'A connection test could not finish', ...DRIVER }],
+                {
+                    message: [{ id: 'connection_check.unfinished' }, { id: 'connection_check.met_code' }]
+                }
             ]
         ])(
             'keeps a driver’s words from members and the log: %s',
-            async (_, module, broken, detail, logged) => {
+            async (_, module, broken, detail, logged, words) => {
                 const owner = person({ [org]: 'owner' })
                 const captured = capturedLog()
                 const runtime = {
@@ -1399,8 +1406,15 @@ describe('connections over HTTP', () => {
                 const member = person({ [org]: 'member' })
                 const read = await (await call(member, 'GET', `/${view.id}`, undefined, app)).text()
 
-                expect(JSON.parse(tested)).toMatchObject({ connection: { statusDetail: detail } })
-                expect(JSON.parse(read)).toMatchObject({ statusDetail: detail })
+                expect(JSON.parse(tested)).toMatchObject({
+                    checks: [{ message: detail, words }],
+                    connection: { statusDetail: detail, statusWords: words }
+                })
+                expect(JSON.parse(read)).toMatchObject({ statusDetail: detail, statusWords: words })
+                // Nothing is told beside the English that the English does not hold.
+                expect(
+                    untold({ message: detail, hint: detail, words: JSON.parse(read).statusWords })
+                ).toEqual([])
                 expect(tested + read + captured.text()).not.toContain(SECRET)
 
                 expect(captured.entries()).toMatchObject(

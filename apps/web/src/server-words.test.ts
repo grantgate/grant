@@ -9,7 +9,7 @@ import words from '../locales/th/words.json' with { type: 'json' }
 import { ApiError } from './api.ts'
 import { errorHint, errorHintLang, errorLang, errorWord } from './error-text.ts'
 import { chooseLocale } from './i18n.ts'
-import { shownSentences, shownWords, titleAndDetail } from './server-words.ts'
+import { shownCheck, shownSentences, shownWords, titleAndDetail } from './server-words.ts'
 
 const sayings: Record<string, Saying> = SAYINGS
 
@@ -233,5 +233,51 @@ describe('what the server says, as a page shows it', () => {
             lang: 'en'
         })
         expect(shownSentences(undefined, 'One.')).toEqual({ text: 'One.', lang: 'en' })
+    })
+})
+
+describe('a connection’s check, kept as it was said', () => {
+    const one = { id: 'failure.secret_not_set', params: { name: 'KEY' } }
+
+    // A hand edit of the database, or a later server's shape after going back to this one.
+    it.each<[unknown]>([
+        [5],
+        ['text'],
+        [true],
+        [null],
+        [[]],
+        [[null]],
+        [{}],
+        [{ message: 5 }],
+        [{ message: 'abc' }],
+        [{ message: {} }],
+        [{ hint: 5 }],
+        [{ message: [], hint: {} }],
+        [{ id: 'failure.secret_not_set', params: null }],
+        [{ id: 'validation.failed.audit_filters', params: null }],
+        [{ id: 'constructor' }]
+    ])('is its English where what is stored is %j', async (stored) => {
+        await chooseLocale('th')
+        const words = stored as Parameters<typeof shownCheck>[0]
+        const english = { text: 'The key was refused.', lang: 'en' }
+
+        expect(shownCheck(words, english.text)).toMatchObject(english)
+        expect(shownWords(words, 'message', english.text)).toMatchObject(english)
+    })
+
+    it('is its English whole where only what to do cannot be read', async () => {
+        await chooseLocale('th')
+        const words = { message: [one], hint: 5 } as unknown as Parameters<typeof shownCheck>[0]
+
+        expect(shownCheck(words, 'The whole of it.')).toEqual({ text: 'The whole of it.', lang: 'en' })
+    })
+
+    it('gives its parts where somebody else’s English stands among this language’s', async () => {
+        await chooseLocale('th')
+        const shown = shownCheck({ message: [one, { english: '<b>raw</b>' }] }, 'English')
+
+        expect(shown.parts?.map(({ lang }) => lang)).toEqual([undefined, 'en'])
+        expect(shown.parts?.[1]?.text).toBe('<b>raw</b>')
+        expect(shownCheck({ message: [one] }, 'English').parts).toBeUndefined()
     })
 })

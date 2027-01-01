@@ -28,7 +28,15 @@ describe('testing an HTTP connection', () => {
         const { checks, sent } = await tested(answering(200))
 
         expect(checks).toEqual([
-            { id: 'reach', status: 'ok', message: expect.stringContaining('answered HTTP 200') }
+            {
+                id: 'reach',
+                status: 'ok',
+                message: expect.stringContaining('answered HTTP 200'),
+                words: {
+                    id: 'connection_check.http.answers',
+                    params: { host: 'deploy.acme.example', status: 200 }
+                }
+            }
         ])
         expect(sent).toHaveLength(1)
         expect(sent[0]).toMatchObject({ method: 'HEAD', url: BASE, redirect: 'manual', body: '' })
@@ -47,8 +55,16 @@ describe('testing an HTTP connection', () => {
         [503, undefined, 'warn']
     ])('reads HTTP %i %s as %s', async (status, location, outcome) => {
         const { checks } = await tested(answering(status, location))
+        const words = checks[0]?.words
 
         expect(checks[0]?.status).toBe(outcome)
+        expect(words && 'id' in words && words.id).toBe(
+            outcome === 'ok'
+                ? 'connection_check.http.answers'
+                : status === 301
+                  ? 'connection_check.http.redirect'
+                  : 'connection_check.http.busy'
+        )
         expect(checks[0]?.message).not.toContain('other.acme')
     })
 
@@ -70,6 +86,8 @@ describe('testing an HTTP connection', () => {
             status: 'fail',
             message: 'It points at a private address. Add it to GRANT_EGRESS_ALLOW_PRIVATE.'
         })
+        // With no id for either sentence there is nothing to name.
+        expect(blocked.checks[0]).not.toHaveProperty('words')
     })
 
     it('does not repeat what something unforeseen said', async () => {
@@ -83,7 +101,12 @@ describe('testing an HTTP connection', () => {
         const { checks, sent } = await tested(answering(200), { baseUrl: 'https://u:p@acme.example' })
 
         expect(checks).toEqual([
-            { id: 'settings', status: 'fail', message: expect.stringMatching(/base URL/) }
+            {
+                id: 'settings',
+                status: 'fail',
+                message: expect.stringMatching(/base URL/),
+                words: { id: 'connection_check.http.base_url' }
+            }
         ])
         expect(sent).toEqual([])
     })

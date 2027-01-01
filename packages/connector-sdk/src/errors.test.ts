@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+import { said } from '@grantgate/words'
 import { describe, expect, it } from 'vitest'
 import { ConnectorError, type ConnectorErrorCode, checkFailure, parseRetryAfter, saidOf } from './errors.ts'
 import { createTestContext, FakeNetworkFailure } from './testing/index.ts'
@@ -134,11 +135,25 @@ describe('ConnectorError.fromResponse', () => {
             sentToProvider: 'no'
         })
 
-        expect(checkFailure(known, 'sign_in', log)).toBe('Refused.')
+        expect(checkFailure(known, 'sign_in', log)).toEqual({ message: 'Refused.' })
         expect(logs).toEqual([])
-        expect(checkFailure(new TypeError('bound-secret'), 'sign_in', log)).toBe(
-            'Grant met an unexpected error during this check. Test again; if it keeps failing, see the server log.'
-        )
+        expect(checkFailure(new TypeError('bound-secret'), 'sign_in', log)).toEqual({
+            message:
+                'Grant met an unexpected error during this check. Test again; if it keeps failing, see the server log.',
+            words: { id: 'connection_check.unexpected' }
+        })
+        // A message and what to do are each named, in that order.
+        const advised = new ConnectorError('auth_failed', 'Refused.', {
+            retryable: false,
+            sentToProvider: 'no',
+            hint: 'Wait.',
+            words: said('provider.rate_limited', { hint: 'Wait.' }).words
+        })
+
+        expect(checkFailure(advised, 'sign_in', log)).toEqual({
+            message: 'Refused. Wait.',
+            words: { message: [{ english: 'Refused.' }], hint: [{ id: 'provider.rate_limited' }] }
+        })
         expect(logs).toEqual([
             {
                 level: 'warn',

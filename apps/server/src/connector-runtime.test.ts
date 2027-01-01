@@ -94,7 +94,11 @@ describe('the connector runtime', () => {
         expect(missing).toMatchObject({
             code: 'auth_failed',
             message: 'The connection has no secret WEBHOOK_SECRET.',
-            options: { hint: 'Set WEBHOOK_SECRET on the connection’s page.', sentToProvider: 'no' }
+            options: {
+                hint: 'Set WEBHOOK_SECRET on the connection’s page.',
+                sentToProvider: 'no',
+                words: { id: 'failure.secret_not_set', params: { name: 'WEBHOOK_SECRET' } }
+            }
         })
         expect(ctx.hookUrl).toBe(`https://grant.example.com/hooks/${ID}`)
     })
@@ -353,6 +357,22 @@ describe('the connector runtime', () => {
             await kv.set('token', 'value', ttl)
             expect(await kv.get('token')).toBeUndefined()
         }
+    })
+
+    it('keeps what names the worst check only where its message is kept whole', async () => {
+        const words = { id: 'github.app_refused' }
+        const detail = async (message: string) => {
+            const found = await testConnection(
+                options,
+                moduleTesting(async () => [{ id: 'a', status: 'fail', message, words }]),
+                connection
+            )
+
+            return [found?.detail?.length, found?.words]
+        }
+
+        expect(await detail('x'.repeat(500))).toEqual([500, words])
+        expect(await detail('x'.repeat(501))).toEqual([500, undefined])
     })
 
     it('says what a test that threw something odd threw, and never cuts a character in half', async () => {

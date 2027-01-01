@@ -547,10 +547,12 @@ describe('post and update', () => {
         const unexpected =
             'Grant met an unexpected error during this check. Test again; if it keeps failing, see the server log.'
 
+        const words = { id: 'connection_check.unexpected' }
+
         ctx.secrets.getOptional = unreadable
         expect(await notifier.health([{ mode: 'webhook', address: 'WEBHOOK_RELEASES' }])).toEqual([
-            { id: 'service_account', status: 'fail', message: unexpected },
-            { id: 'webhook:WEBHOOK_RELEASES', status: 'fail', message: unexpected }
+            { id: 'service_account', status: 'fail', message: unexpected, words },
+            { id: 'webhook:WEBHOOK_RELEASES', status: 'fail', message: unexpected, words }
         ])
 
         // The connection test keeps its settings check, and says it once of the service account.
