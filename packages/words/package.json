@@ -18,10 +18,12 @@
         "./testing": {
             "types": "./dist/testing.d.ts",
             "default": "./dist/testing.js"
-        }
+        },
+        "./th": "./locales/th.json"
     },
     "files": [
-        "dist"
+        "dist",
+        "locales"
     ],
     "scripts": {
         "build": "tsc -p tsconfig.build.json",

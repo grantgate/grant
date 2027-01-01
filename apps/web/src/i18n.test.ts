@@ -10,8 +10,7 @@ import { i18n } from './i18n.ts'
 const folder = (locale: 'en' | 'th') => new URL(`../locales/${locale}/`, import.meta.url)
 const namespaces = (locale: 'en' | 'th') =>
     readdirSync(folder(locale))
-        // What the server says is in Thai only, and checked against its registry (server-words.test.ts).
-        .filter((name) => name.endsWith('.json') && name !== 'words.json')
+        .filter((name) => name.endsWith('.json'))
         .map((name) => name.slice(0, -'.json'.length))
         .sort()
 

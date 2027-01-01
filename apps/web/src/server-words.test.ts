@@ -3,9 +3,9 @@
 // Every saying of the registry has its Thai, with the same fields and parameters, and none is left over.
 
 import { type Joined, SAYINGS, type Saying } from '@grantgate/words'
+import words from '@grantgate/words/th' with { type: 'json' }
 import { IntlMessageFormat } from 'intl-messageformat'
 import { afterEach, describe, expect, it } from 'vitest'
-import words from '../locales/th/words.json' with { type: 'json' }
 import { ApiError } from './api.ts'
 import { errorHint, errorHintLang, errorLang, errorWord } from './error-text.ts'
 import { chooseLocale } from './i18n.ts'
