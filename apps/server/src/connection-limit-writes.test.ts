@@ -375,6 +375,11 @@ describe('who may use a connection, over HTTP', () => {
         const found = people.get(who.id) as Person
         found.lacks = 'passkey'
         expect(await codeOf(await patch(who, id, change(web, api)))).toBe('auth.passkey_required')
+        found.lacks = { unavailable: 'no address is configured' }
+        expect(await (await patch(who, id, change(web, api))).json()).toMatchObject({
+            code: 'auth.passkey_unavailable',
+            words: { id: 'auth.passkey_unavailable.limits' }
+        })
         expect(await stored(id)).toMatchObject({ projectIds: [web], protectedOnly: true, v: 1 })
         expect(events).toEqual([])
 

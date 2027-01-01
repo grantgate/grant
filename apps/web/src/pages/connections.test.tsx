@@ -1082,6 +1082,67 @@ describe('connections in Thai', () => {
         expect(container.textContent).toContain('Secret')
         expect(container.textContent).toContain('Key refused.')
     })
+
+    it('says in Thai why a connection was refused, at its fields and under the button', async () => {
+        await chooseLocale('th')
+        manage()
+        server.connectorKinds = [GITHUB]
+        server.connectionProblem = {
+            status: 422,
+            body: {
+                code: 'validation.failed',
+                detail: 'Some settings do not fit GitHub connections.',
+                words: { id: 'validation.failed.connection_misfit', params: { kind: 'GitHub' } },
+                errors: [
+                    {
+                        pointer: '/config/appId',
+                        code: 'invalid',
+                        message: 'App ID: A whole number above 0',
+                        words: { id: 'validation.connection.number_whole', params: { label: 'App ID' } }
+                    },
+                    {
+                        pointer: '/secrets/PRIVATE_KEY',
+                        code: 'required',
+                        message: 'Private key is needed: The .pem file.',
+                        words: {
+                            message: [
+                                { id: 'validation.connection.needed', params: { label: 'Private key' } },
+                                { english: 'The .pem file.' }
+                            ]
+                        }
+                    },
+                    {
+                        pointer: '/config/owner',
+                        code: 'unknown_setting',
+                        message: 'Not a setting of GitHub connections: use clientId',
+                        words: {
+                            id: 'validation.connection.unknown_setting',
+                            params: { kind: 'GitHub', keys: ['clientId'] }
+                        }
+                    }
+                ]
+            }
+        }
+        await render('/connections/new')
+        await type(container.querySelector('input') as HTMLInputElement, 'GitHub (acme)')
+        await submit()
+
+        const text = container.textContent ?? ''
+
+        expect(alert()).toContain('การตั้งค่าบางอย่างใช้กับ Connection ของ GitHub ไม่ได้')
+        expect(text).toContain('App ID: ใส่จำนวนเต็มที่มากกว่า 0')
+        expect(text).toContain('ต้องใส่ Private key The .pem file.')
+        // The connector's own sentence is marked as the English it is.
+        expect([...container.querySelectorAll('[lang="en"]')].map((each) => each.textContent)).toContain(
+            'The .pem file.'
+        )
+        // One no field shows is still said, under the button.
+        expect(text).toContain('/config/owner ไม่ใช่การตั้งค่าของ Connection GitHub ใช้ clientId')
+
+        for (const english of ['Some settings do not fit', 'A whole number', 'is needed', 'Not a setting']) {
+            expect(text).not.toContain(english)
+        }
+    })
 })
 
 describe('the help of connections', () => {

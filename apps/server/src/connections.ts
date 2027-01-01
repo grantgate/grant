@@ -19,7 +19,7 @@ import {
     type ProjectSecretRemoval,
     type SealedSecretRow
 } from '@grantgate/db'
-import { said } from '@grantgate/words'
+import { said, type Words } from '@grantgate/words'
 import { type Context, Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { z } from 'zod'
@@ -137,18 +137,75 @@ export const TEST_RATE = { max: 6, windowMs: 60_000 }
 const BODY_LIMIT = 2 * (MAX_SECRETS * MAX_SECRET_BYTES + MAX_CONFIG_BYTES) + 64 * 1024
 /** The places a connection in use is named at, in the answer that refuses to delete it. */
 const USAGES_SHOWN = 50
-const NOT_ALLOWED = 'Only owners and admins of the organization can manage its connections.'
+const NOT_ALLOWED = said('auth.forbidden.connections', {
+    title: 'Needs org.connections.manage',
+    detail: 'Only owners and admins of the organization can manage its connections.'
+})
+/** The title of every request for a connection that does not fit. */
+const INVALID = 'Invalid connection'
 
 /** The same names a configuration's `secrets[]` takes (03 §11). */
 export const SECRET_NAME = /^[A-Z][A-Z0-9_]{0,63}$/
+
+const NAME_MAX = 100
+const NAME_LINE = said('validation.connection.name_line', { message: 'One line of text' })
+const DEPTH = said('validation.connection.depth', {
+    message: 'Nested too deep: keep settings a few levels deep'
+})
+const NOT_STORABLE = said('validation.connection.unstorable', {
+    message: 'Has U+0000 or half of a surrogate pair, which cannot be stored: remove it'
+})
+const CONFIG_SIZE = said('validation.connection.config_size', {
+    params: { kb: MAX_CONFIG_BYTES / 1024 },
+    message: `At most ${MAX_CONFIG_BYTES / 1024} KB as JSON`
+})
+const HALVED = said('validation.connection.half_pair', {
+    message:
+        'Has half of a surrogate pair, which would be stored as another character: send the value as it is'
+})
+const SECRET_SIZE = said('validation.connection.secret_size', {
+    params: { kb: MAX_SECRET_BYTES / 1024 },
+    message: `At most ${MAX_SECRET_BYTES / 1024} KB`
+})
+const SECRET_NAMED = said('validation.connection.secret_name', {
+    message: 'An upper-case name such as PRIVATE_KEY'
+})
+const SECRETS_MAX = said('validation.connection.secrets_max', {
+    params: { max: MAX_SECRETS },
+    message: `At most ${MAX_SECRETS} secrets`
+})
+/** What the schemas below say, by their English: an issue carries no more than that. */
+const SAID_BY_SCHEMA = new Map(
+    [NAME_LINE, DEPTH, NOT_STORABLE, CONFIG_SIZE, HALVED, SECRET_SIZE, SECRET_NAMED, SECRETS_MAX].map(
+        (each) => [each.message, each.words]
+    )
+)
+
+/** The issues of a body, each named where Grant has a sentence for it. */
+const worded = (issues: readonly { pointer: string; code: string; message: string; words?: Words }[]) =>
+    issues.map((issue) => {
+        const { pointer, code, message } = issue
+        // Of the name's length the schema's library writes the English.
+        const length =
+            pointer !== '/name'
+                ? undefined
+                : code === 'too_big'
+                  ? said('validation.connection.name_long', { params: { max: NAME_MAX }, message }).words
+                  : code === 'too_small'
+                    ? said('validation.connection.name_empty', { message }).words
+                    : undefined
+        const words = issue.words ?? SAID_BY_SCHEMA.get(message) ?? length
+
+        return words ? { ...issue, words } : issue
+    })
 
 const name = z
     .string()
     .trim()
     .min(1)
-    .max(100)
+    .max(NAME_MAX)
     // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what it refuses
-    .refine((value) => !/[\u0000-\u001f\u007f]/.test(value) && !UNSTORABLE.test(value), 'One line of text')
+    .refine((value) => !/[\u0000-\u001f\u007f]/.test(value) && !UNSTORABLE.test(value), NAME_LINE.message)
 const config = z.record(z.string(), z.unknown()).superRefine((value, ctx) => {
     const cannot = unstorable(value)
 
@@ -157,16 +214,13 @@ const config = z.record(z.string(), z.unknown()).superRefine((value, ctx) => {
         ctx.addIssue({
             code: 'custom',
             path: cannot.pointer,
-            message:
-                cannot.reason === 'depth'
-                    ? 'Nested too deep: keep settings a few levels deep'
-                    : 'Has U+0000 or half of a surrogate pair, which cannot be stored: remove it'
+            message: cannot.reason === 'depth' ? DEPTH.message : NOT_STORABLE.message
         })
         return
     }
 
     if (new TextEncoder().encode(JSON.stringify(value)).length > MAX_CONFIG_BYTES) {
-        ctx.addIssue({ code: 'custom', message: `At most ${MAX_CONFIG_BYTES / 1024} KB as JSON` })
+        ctx.addIssue({ code: 'custom', message: CONFIG_SIZE.message })
     }
 })
 /** Half of a surrogate pair: UTF-8 cannot hold it, so sealing would store another value without a word. */
@@ -174,18 +228,12 @@ const HALF_PAIR = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC0
 export const secretValue = z
     .string()
     .min(1)
-    .refine(
-        (value) => !HALF_PAIR.test(value),
-        'Has half of a surrogate pair, which would be stored as another character: send the value as it is'
-    )
-    .refine(
-        (value) => new TextEncoder().encode(value).length <= MAX_SECRET_BYTES,
-        `At most ${MAX_SECRET_BYTES / 1024} KB`
-    )
+    .refine((value) => !HALF_PAIR.test(value), HALVED.message)
+    .refine((value) => new TextEncoder().encode(value).length <= MAX_SECRET_BYTES, SECRET_SIZE.message)
 const secretMap = <T extends z.ZodType>(value: T) =>
     z
-        .record(z.string().regex(SECRET_NAME, 'An upper-case name such as PRIVATE_KEY'), value)
-        .refine((map) => Object.keys(map).length <= MAX_SECRETS, `At most ${MAX_SECRETS} secrets`)
+        .record(z.string().regex(SECRET_NAME, SECRET_NAMED.message), value)
+        .refine((map) => Object.keys(map).length <= MAX_SECRETS, SECRETS_MAX.message)
 
 /** Who may use it, as `ConnectionLimits` keeps it. */
 const limitFields = {
@@ -313,6 +361,14 @@ export const kindView = (manifest: ConnectorManifest) => ({
     connection: manifest.connection ?? null
 })
 
+/** The refusal of settings or secrets that do not fit the connector of a kind. */
+const misfit = (kind: string) =>
+    said('validation.failed.connection_misfit', {
+        params: { kind },
+        title: INVALID,
+        detail: `Some settings do not fit ${kind} connections.`
+    })
+
 export function connectionRoutes(
     options: ConnectionRouteOptions
 ): Hono<{ Variables: { access: OrgAccess } }> {
@@ -342,7 +398,7 @@ export function connectionRoutes(
         }
 
         if (!allowed.access.permissions.has('org.connections.manage')) {
-            return forbidden(c, 'org.connections.manage', NOT_ALLOWED)
+            return forbidden(c, 'org.connections.manage', NOT_ALLOWED.detail, NOT_ALLOWED.words)
         }
 
         c.set('access', allowed.access)
@@ -351,33 +407,47 @@ export function connectionRoutes(
 
     const limit = bodyLimit({
         maxSize: BODY_LIMIT,
-        onError: (c) =>
-            problem(c, {
+        onError: (c) => {
+            const max = Math.floor(BODY_LIMIT / 1024)
+
+            return problem(c, {
                 status: 413,
                 code: 'request.too_large',
-                title: 'Body too large',
-                detail: `A connection request may be at most ${Math.floor(BODY_LIMIT / 1024)} KB.`
+                ...said('request.too_large.connection', {
+                    params: { max },
+                    title: 'Body too large',
+                    detail: `A connection request may be at most ${max} KB.`
+                })
             })
+        }
     })
 
     const notFound = (c: Context) =>
         problem(c, {
             status: 404,
             code: 'not_found',
-            title: 'Connection not found',
-            detail: 'There is no such connection in this organization.'
+            ...said('not_found.connection', {
+                title: 'Connection not found',
+                detail: 'There is no such connection in this organization.'
+            })
         })
 
     const nameTaken = (c: Context, taken: string) =>
         problem(c, {
             status: 409,
             code: 'connection.name_taken',
-            title: 'Name in use',
-            detail: `The organization already has a connection named "${taken}". Choose another name.`
+            ...said('connection.name_taken', {
+                params: { name: taken },
+                title: 'Name in use',
+                detail: `The organization already has a connection named "${taken}". Choose another name.`
+            })
         })
 
-    const invalid = (c: Context, detail: string, errors: unknown[]) =>
-        problem(c, { status: 422, code: 'validation.failed', title: 'Invalid connection', detail, errors })
+    const invalid = (
+        c: Context,
+        answer: { title: string; detail: string; words: Words },
+        errors: unknown[]
+    ) => problem(c, { status: 422, code: 'validation.failed', ...answer, errors })
 
     /** What projects kept for a connection, told one by one: each was a value of one project. */
     const tellRemoved = (
@@ -579,29 +649,51 @@ export function connectionRoutes(
         if (!body.ok) {
             return invalid(
                 c,
-                'Send {"kind": "…", "name": "…"}, and optionally "config" and "secrets" ({"NAME": "value"}).',
-                body.issues
+                said('validation.failed.connection_create', {
+                    title: INVALID,
+                    detail: 'Send {"kind": "…", "name": "…"}, and optionally "config" and "secrets" ({"NAME": "value"}).'
+                }),
+                worded(body.issues)
             )
         }
 
         const manifest = registry.get(body.value.kind)
 
         if (!manifest) {
-            return invalid(c, `Grant has no connector "${body.value.kind}".`, [
+            const { kind } = body.value
+            const kinds = [...registry.keys()]
+            const refusal = said('validation.failed.connection_kind', {
+                params: { kind },
+                title: INVALID,
+                detail: `Grant has no connector "${kind}".`
+            })
+
+            return invalid(c, refusal, [
                 {
                     pointer: '/kind',
                     code: 'unknown_kind',
-                    message: `Use one of ${[...registry.keys()].join(', ')}`
+                    ...said('validation.connection.use_kinds', {
+                        params: { kinds },
+                        message: `Use one of ${kinds.join(', ')}`
+                    })
                 }
             ])
         }
 
         if (!manifest.connection) {
-            return invalid(c, `${manifest.displayName} connections cannot be set up from here.`, [
+            const refusal = said('validation.failed.connection_no_setup', {
+                params: { kind: manifest.displayName },
+                title: INVALID,
+                detail: `${manifest.displayName} connections cannot be set up from here.`
+            })
+
+            return invalid(c, refusal, [
                 {
                     pointer: '/kind',
                     code: 'no_setup',
-                    message: 'This connector declares no settings to fill in'
+                    ...said('validation.connection.no_setup', {
+                        message: 'This connector declares no settings to fill in'
+                    })
                 }
             ])
         }
@@ -614,7 +706,7 @@ export function connectionRoutes(
         ]
 
         if (misfits.length > 0) {
-            return invalid(c, `Some settings do not fit ${manifest.displayName} connections.`, misfits)
+            return invalid(c, misfit(manifest.displayName), misfits)
         }
 
         const open: ConnectionLimits = { projectIds: null, protectedOnly: false }
@@ -681,8 +773,11 @@ export function connectionRoutes(
         if (!body.ok) {
             return invalid(
                 c,
-                'Send {"rowVersion": n}, with "name", "config" or "secrets" ({"NAME": "value"}, or null to remove one) to change.',
-                body.issues
+                said('validation.failed.connection_update', {
+                    title: INVALID,
+                    detail: 'Send {"rowVersion": n}, with "name", "config" or "secrets" ({"NAME": "value"}, or null to remove one) to change.'
+                }),
+                worded(body.issues)
             )
         }
 
@@ -696,9 +791,11 @@ export function connectionRoutes(
             problem(c, {
                 status: 409,
                 code: 'connection.changed',
-                title: 'Changed since you read it',
-                detail: 'Someone changed this connection after you opened it, so nothing was saved.',
-                hint: 'Open it again, then make your change.',
+                ...said('connection.changed.edit', {
+                    title: 'Changed since you read it',
+                    detail: 'Someone changed this connection after you opened it, so nothing was saved.',
+                    hint: 'Open it again, then make your change.'
+                }),
                 ...(rowVersion !== undefined && { rowVersion })
             })
 
@@ -714,11 +811,14 @@ export function connectionRoutes(
         if (unknown.length > 0) {
             return invalid(
                 c,
-                'A secret to remove is not on this connection.',
+                said('validation.failed.connection_secret_absent', {
+                    title: INVALID,
+                    detail: 'A secret to remove is not on this connection.'
+                }),
                 unknown.map(([secretName]) => ({
                     pointer: `/secrets/${secretName}`,
                     code: 'not_found',
-                    message: 'No secret of this name'
+                    ...said('validation.connection.no_secret', { message: 'No secret of this name' })
                 }))
             )
         }
@@ -735,9 +835,13 @@ export function connectionRoutes(
         }
 
         if (after.size > MAX_SECRETS) {
-            return invalid(c, `A connection has at most ${MAX_SECRETS} secrets.`, [
-                { pointer: '/secrets', code: 'too_big', message: `At most ${MAX_SECRETS} secrets` }
-            ])
+            const refusal = said('validation.failed.connection_secrets', {
+                params: { max: MAX_SECRETS },
+                title: INVALID,
+                detail: `A connection has at most ${MAX_SECRETS} secrets.`
+            })
+
+            return invalid(c, refusal, [{ pointer: '/secrets', code: 'too_big', ...SECRETS_MAX }])
         }
 
         // Checked against what its connector declares, while this Grant still offers it.
@@ -763,7 +867,7 @@ export function connectionRoutes(
             : []
 
         if (misfits.length > 0) {
-            return invalid(c, `Some settings do not fit ${connector?.displayName} connections.`, misfits)
+            return invalid(c, misfit(`${connector?.displayName}`), misfits)
         }
 
         const config = checked?.config ?? body.value.config
@@ -780,11 +884,14 @@ export function connectionRoutes(
                 : []
 
         if (retype.length > 0) {
-            return invalid(
-                c,
-                `Some secrets of this ${connector?.displayName} connection are needed again.`,
-                retype
-            )
+            const kind = `${connector?.displayName}`
+            const refusal = said('validation.failed.connection_retype', {
+                params: { kind },
+                title: INVALID,
+                detail: `Some secrets of this ${kind} connection are needed again.`
+            })
+
+            return invalid(c, refusal, retype)
         }
 
         const put: SealedSecretRow[] = []
@@ -846,7 +953,14 @@ export function connectionRoutes(
 
         if (loosens(current, limits) && !isFresh(c.get('access').session, clock.now())) {
             const what = 'Loosening who may use a connection'
-            const refusal = await stepUpRefusal(options.auth, session.user.id, what, 'send it again')
+            const refusal = await stepUpRefusal(
+                options.auth,
+                session.user.id,
+                what,
+                'send it again',
+                true,
+                'limits'
+            )
 
             return problem(c, wordedStepUp(refusal, 'limits'))
         }
@@ -958,9 +1072,11 @@ export function connectionRoutes(
             return problem(c, {
                 status: 409,
                 code: 'connection.disabled',
-                title: 'Turned off',
-                detail: 'This connection is turned off, so Grant does not use it, nor test it.',
-                hint: 'Turn it on first.'
+                ...said('connection.disabled.test', {
+                    title: 'Turned off',
+                    detail: 'This connection is turned off, so Grant does not use it, nor test it.',
+                    hint: 'Turn it on first.'
+                })
             })
         }
 
@@ -979,9 +1095,11 @@ export function connectionRoutes(
             return problem(c, {
                 status: 503,
                 code: 'connection.test_interrupted',
-                title: 'Test stopped',
-                detail: 'The test of this connection was stopped before it finished, so it found nothing.',
-                hint: 'Test it again.'
+                ...said('connection.test_interrupted', {
+                    title: 'Test stopped',
+                    detail: 'The test of this connection was stopped before it finished, so it found nothing.',
+                    hint: 'Test it again.'
+                })
             })
         }
 
@@ -990,18 +1108,26 @@ export function connectionRoutes(
             return problem(c, {
                 status: 429,
                 code: 'connection.test_limited',
-                title: 'Tested often',
-                detail: `A connection is tested at most ${testLimit.max} times a minute: each test signs in to the provider, whose limits its runs share.`,
-                hint: 'Test it again in a minute.'
+                ...said('connection.test_limited', {
+                    params: { max: testLimit.max },
+                    title: 'Tested often',
+                    detail: `A connection is tested at most ${testLimit.max} times a minute: each test signs in to the provider, whose limits its runs share.`,
+                    hint: 'Test it again in a minute.'
+                })
             })
         }
 
         if (!outcome) {
+            const kind = registry.get(row.kind)?.displayName ?? row.kind
+
             return problem(c, {
                 status: 422,
                 code: 'connection.untestable',
-                title: 'Cannot be tested',
-                detail: `${registry.get(row.kind)?.displayName ?? row.kind} connections cannot be tested from Grant yet.`
+                ...said('connection.untestable', {
+                    params: { kind },
+                    title: 'Cannot be tested',
+                    detail: `${kind} connections cannot be tested from Grant yet.`
+                })
             })
         }
 
@@ -1037,15 +1163,23 @@ export function connectionRoutes(
         }
 
         if (result === 'in_use') {
+            const title = 'Connection in use'
+            const detail = 'A project’s published configuration uses this connection, so it was not deleted.'
+
             return problem(c, {
                 status: 409,
                 code: 'connection.in_use',
-                title: 'Connection in use',
-                detail: 'A project’s published configuration uses this connection, so it was not deleted.',
-                hint:
-                    usages.length > 0
-                        ? 'Publish those projects without it first.'
-                        : 'Projects were published while it was being deleted: try again.',
+                ...(usages.length > 0
+                    ? said('connection.in_use.publish', {
+                          title,
+                          detail,
+                          hint: 'Publish those projects without it first.'
+                      })
+                    : said('connection.in_use.again', {
+                          title,
+                          detail,
+                          hint: 'Projects were published while it was being deleted: try again.'
+                      })),
                 // Where it is used, so the person knows what to change (the first ones; a project may use it often).
                 usages
             })

@@ -4,6 +4,7 @@
 // typed once and never shown again, only its fingerprint, which changes when the value does.
 
 import { Button, ErrorIcon, Stamp, type StampProps } from '@grantgate/ui'
+import type { Joined, Words } from '@grantgate/words'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useNavigate, useParams } from '@tanstack/react-router'
 import { type FormEvent, type ReactNode, useEffect, useId, useRef, useState } from 'react'
@@ -21,6 +22,7 @@ import { HelpBox, HelpButton } from '../help-button.tsx'
 import type { HelpTopic } from '../help-topics.ts'
 import { currentLocale } from '../i18n.ts'
 import { OrgGate, type PinnedOrganization, useAskAgainWhenRefused } from '../org-gate.tsx'
+import { Finding } from '../said.tsx'
 import { ErrorNote } from '../ui.tsx'
 import { ConnectionLimits, ConnectionLimitsNow } from './connection-limits.tsx'
 import { useFocusNext } from './order-buttons.tsx'
@@ -59,13 +61,18 @@ const Fault = ({ id, children }: { id?: string; children: ReactNode }) => (
     </p>
 )
 
-/** A problem's issue for one field, by its pointer (`/config/clientId`, `/secrets/PRIVATE_KEY`). */
-const issueAt = (error: unknown, pointer: string) =>
+/** Every issue of a refused request, as the server sent them. */
+const issuesOf = (error: unknown) =>
     error instanceof ApiError && Array.isArray(error.body.errors)
-        ? (error.body.errors as Array<{ pointer?: string; message?: string }>).find(
-              (issue) => issue.pointer === pointer
-          )?.message
-        : undefined
+        ? (error.body.errors as Array<{ pointer?: string; message: string; words?: Words | Joined }>)
+        : []
+
+/** A problem's issue for one field, by its pointer (`/config/clientId`, `/secrets/PRIVATE_KEY`). */
+const issueAt = (error: unknown, pointer: string) => {
+    const issue = issuesOf(error).find((each) => each.pointer === pointer)
+
+    return issue && <Finding issue={issue} />
+}
 
 /**
  * Whether a stored setting is what its field holds (text, a number, a list of text). One that is not, stored
@@ -240,12 +247,6 @@ export function NewConnection() {
 
 type Other = { name: string; value: string }
 
-/** Every issue of a refused request, as the server sent them. */
-const issuesOf = (error: unknown) =>
-    error instanceof ApiError && Array.isArray(error.body.errors)
-        ? (error.body.errors as Array<{ pointer?: string; message?: string }>)
-        : []
-
 /** The issues no field on the form shows, so none goes unsaid. */
 function Unplaced({ error, claimed }: { error: unknown; claimed: ReadonlySet<string> }) {
     const rest = issuesOf(error).filter((issue) => !claimed.has(issue.pointer ?? ''))
@@ -258,7 +259,7 @@ function Unplaced({ error, claimed }: { error: unknown; claimed: ReadonlySet<str
         <ul className="list-disc pl-6 text-sm text-fail">
             {rest.map((issue) => (
                 <li key={`${issue.pointer} ${issue.message}`}>
-                    {issue.pointer ? <code>{issue.pointer}</code> : null} {issue.message}
+                    {issue.pointer ? <code>{issue.pointer}</code> : null} <Finding issue={issue} />
                 </li>
             ))}
         </ul>
@@ -1359,7 +1360,7 @@ function Control({
 }: {
     label: string
     help?: string
-    problem?: string
+    problem?: ReactNode
     children: (tied: { id: string; 'aria-invalid'?: true; 'aria-describedby'?: string }) => ReactNode
 }) {
     const id = useId()
@@ -1400,7 +1401,7 @@ function TextField({
     multiline?: boolean
     value: string
     onValue: (value: string) => void
-    problem?: string
+    problem?: ReactNode
 }) {
     return (
         <Control label={label} help={help} problem={problem}>
@@ -1442,7 +1443,7 @@ function SecretField({
     value: string
     disabled?: boolean
     onValue: (value: string) => void
-    problem?: string
+    problem?: ReactNode
 }) {
     const { t } = useTranslation('operate')
     // A key pasted in is masked like a password until asked for, so it is not on screen or in a screenshot.
@@ -1501,7 +1502,7 @@ function SelectField({
     value: string
     options: Array<[string, string]>
     onValue: (value: string) => void
-    problem?: string
+    problem?: ReactNode
 }) {
     return (
         <Control label={label} help={help} problem={problem}>

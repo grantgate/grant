@@ -4,12 +4,14 @@
 // left blank means; anything else that does not fit is refused with what to change.
 
 import type { ConnectionField, ConnectionManifest, ConnectorManifest } from '@grantgate/connector-sdk'
+import { type Joined, said, type Words } from '@grantgate/words'
 import { UNSTORABLE } from './unstorable.ts'
 
 export interface FormIssue {
     pointer: string
     code: string
     message: string
+    words?: Words | Joined
 }
 
 const MAX_TEXT = 500
@@ -53,12 +55,23 @@ function baseUrl(value: unknown): string | undefined {
     }
 }
 
-function misfit(field: ConnectionField, value: unknown): string | undefined {
-    switch (field.type) {
+/** What is wrong with a value of a field, or nothing where it fits. */
+function misfit({ label, type, options = [] }: ConnectionField, value: unknown) {
+    switch (type) {
         case 'text':
-            return text(value) ? undefined : `One line of text, at most ${MAX_TEXT} characters`
+            return text(value)
+                ? undefined
+                : said('validation.connection.text', {
+                      params: { label, max: MAX_TEXT },
+                      message: `${label}: One line of text, at most ${MAX_TEXT} characters`
+                  })
         case 'url':
-            return baseUrl(value) ? undefined : 'An https:// address, without a user, query or #fragment'
+            return baseUrl(value)
+                ? undefined
+                : said('validation.connection.url', {
+                      params: { label },
+                      message: `${label}: An https:// address, without a user, query or #fragment`
+                  })
         case 'number': {
             if (typeof value === 'number' && Number.isSafeInteger(value) && value > 0) {
                 return undefined
@@ -71,24 +84,52 @@ function misfit(field: ConnectionField, value: unknown): string | undefined {
                 (digits && Number(value) > Number.MAX_SAFE_INTEGER)
 
             return tooLarge
-                ? `At most ${Number.MAX_SAFE_INTEGER}`
+                ? said('validation.connection.number_large', {
+                      params: { label, max: Number.MAX_SAFE_INTEGER },
+                      message: `${label}: At most ${Number.MAX_SAFE_INTEGER}`
+                  })
                 : digits
-                  ? 'A number, not text in quotes'
-                  : 'A whole number above 0'
+                  ? said('validation.connection.number_quoted', {
+                        params: { label },
+                        message: `${label}: A number, not text in quotes`
+                    })
+                  : said('validation.connection.number_whole', {
+                        params: { label },
+                        message: `${label}: A whole number above 0`
+                    })
         }
         case 'list':
             return Array.isArray(value) &&
                 value.length <= MAX_LIST &&
                 value.every((item) => text(item) && (item as string).trim() !== '')
                 ? undefined
-                : `A list of up to ${MAX_LIST} lines of text`
+                : said('validation.connection.list', {
+                      params: { label, max: MAX_LIST },
+                      message: `${label}: A list of up to ${MAX_LIST} lines of text`
+                  })
         case 'choice':
-            return typeof value === 'string' && (field.options ?? []).includes(value)
+            return typeof value === 'string' && options.includes(value)
                 ? undefined
-                : (field.options ?? []).length > 0
-                  ? `One of ${(field.options ?? []).join(', ')}`
-                  : 'This connector offers no choices for it'
+                : options.length > 0
+                  ? said('validation.connection.choice', {
+                        params: { label, options: [...options] },
+                        message: `${label}: One of ${options.join(', ')}`
+                    })
+                  : said('validation.connection.no_choices', {
+                        params: { label },
+                        message: `${label}: This connector offers no choices for it`
+                    })
     }
+}
+
+/** That something is needed, and what the connector says it is: that sentence is the connector's own. */
+function needed(label: string, help: string) {
+    const { message, words } = said('validation.connection.needed', {
+        params: { label },
+        message: `${label} is needed: ${help}`
+    })
+
+    return { message, words: { message: [words, { english: help }] } }
 }
 
 /** JSON with every object's keys in order, so equal settings compare equal whatever their key order. */
@@ -127,13 +168,20 @@ export function checkConfig(
                 continue
             }
 
+            const keys = [...fields.keys()]
+
             issues.push({
                 pointer: `/config/${key}`,
                 code: 'unknown_setting',
-                message:
-                    fields.size > 0
-                        ? `Not a setting of ${kindName} connections: use ${[...fields.keys()].join(', ')}`
-                        : `${kindName} connections take no settings`
+                ...(keys.length > 0
+                    ? said('validation.connection.unknown_setting', {
+                          params: { kind: kindName, keys },
+                          message: `Not a setting of ${kindName} connections: use ${keys.join(', ')}`
+                      })
+                    : said('validation.connection.no_settings', {
+                          params: { kind: kindName },
+                          message: `${kindName} connections take no settings`
+                      }))
             })
             continue
         }
@@ -141,7 +189,7 @@ export function checkConfig(
         const wrong = misfit(field, value)
 
         if (wrong) {
-            issues.push({ pointer: `/config/${key}`, code: 'invalid', message: `${field.label}: ${wrong}` })
+            issues.push({ pointer: `/config/${key}`, code: 'invalid', ...wrong })
             continue
         }
 
@@ -164,7 +212,7 @@ export function checkConfig(
             issues.push({
                 pointer: `/config/${field.key}`,
                 code: 'required',
-                message: `${field.label} is needed: ${field.help}`
+                ...needed(field.label, field.help)
             })
         }
     }
@@ -186,15 +234,22 @@ export function checkSecrets(
     const issues: FormIssue[] = []
 
     if (!connection.otherSecrets) {
+        const names = [...declared]
+
         for (const name of written) {
             if (!declared.has(name)) {
                 issues.push({
                     pointer: `/secrets/${name}`,
                     code: 'unknown_secret',
-                    message:
-                        declared.size > 0
-                            ? `${kindName} connections keep ${[...declared].join(' and ')} only`
-                            : `${kindName} connections keep no secrets`
+                    ...(names.length > 0
+                        ? said('validation.connection.unknown_secret', {
+                              params: { kind: kindName, names },
+                              message: `${kindName} connections keep ${names.join(' and ')} only`
+                          })
+                        : said('validation.connection.no_secrets', {
+                              params: { kind: kindName },
+                              message: `${kindName} connections keep no secrets`
+                          }))
                 })
             }
         }
@@ -205,7 +260,7 @@ export function checkSecrets(
             issues.push({
                 pointer: `/secrets/${secret.name}`,
                 code: 'required',
-                message: `${secret.label} is needed: ${secret.help}`
+                ...needed(secret.label, secret.help)
             })
         }
     }
@@ -265,7 +320,10 @@ export function checkSentSecrets(
                 issues.push({
                     pointer: `/secrets/${name}`,
                     code: 'retype',
-                    message: `${label} is needed again: changing ${field.label} sends what is made from it to the new address`
+                    ...said('validation.connection.retype', {
+                        params: { label, field: field.label },
+                        message: `${label} is needed again: changing ${field.label} sends what is made from it to the new address`
+                    })
                 })
             }
         }

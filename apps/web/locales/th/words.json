@@ -120,6 +120,10 @@
             "older_release": {
                 "title": "เฉพาะเจ้าของ",
                 "detail": "เฉพาะเจ้าขององค์กรดูหรือเปลี่ยนการตั้งค่านี้ได้"
+            },
+            "connections": {
+                "title": "ต้องมีสิทธิ์ org.connections.manage",
+                "detail": "เฉพาะเจ้าของและผู้ดูแลองค์กรจัดการ Connection ขององค์กรได้"
             }
         },
         "session_changed": {
@@ -251,6 +255,14 @@
             "older_release": {
                 "title": "ใช้ Passkey ไม่ได้",
                 "detail": "การตั้ง Secret ของเส้นทางรับ Release แบบเก่าต้องยืนยันด้วย Passkey ภายใน {minutes} นาทีล่าสุด และเซิร์ฟเวอร์นี้รับ Passkey ไม่ได้: {why} ให้ผู้ดูแลระบบ Grant แก้"
+            },
+            "limits": {
+                "title": "ใช้ Passkey ไม่ได้",
+                "detail": "การผ่อนข้อจำกัดว่าใครใช้ Connection ได้ต้องยืนยันด้วย Passkey ภายใน {minutes} นาทีล่าสุด และเซิร์ฟเวอร์นี้รับ Passkey ไม่ได้: {why} ให้ผู้ดูแลระบบ Grant แก้"
+            },
+            "secret": {
+                "title": "ใช้ Passkey ไม่ได้",
+                "detail": "การเปลี่ยน Secret ที่ไปถึง Environment แบบ Protected ต้องยืนยันด้วย Passkey ภายใน {minutes} นาทีล่าสุด และเซิร์ฟเวอร์นี้รับ Passkey ไม่ได้: {why} ให้ผู้ดูแลระบบ Grant แก้"
             }
         },
         "unauthenticated": {
@@ -742,10 +754,6 @@
             "title": "ไม่พบโปรเจกต์",
             "detail": "ไม่มีโปรเจกต์นี้ในองค์กร"
         },
-        "secret_connection": {
-            "title": "ไม่พบ Connection",
-            "detail": "ไม่มี Connection นี้ในองค์กร"
-        },
         "secret": {
             "title": "ไม่พบ Secret",
             "detail": "โปรเจกต์ไม่ได้เก็บค่าชื่อนี้สำหรับ Connection นี้"
@@ -791,6 +799,10 @@
         "older_release": {
             "title": "ไม่พบ",
             "detail": "Grant นี้ไม่ได้เปิดเส้นทางรับ Release แบบเก่าให้องค์กรนี้"
+        },
+        "connection": {
+            "title": "ไม่พบ Connection",
+            "detail": "ไม่มี Connection นี้ในองค์กร"
         }
     },
     "validation": {
@@ -958,6 +970,38 @@
             "draft_number": {
                 "title": "บันทึกฉบับร่างไม่ได้",
                 "detail": "เอกสารมีตัวเลขเกินช่วงที่ JSON รองรับ ใช้ตัวเลขจำกัด แล้วบันทึกอีกครั้ง"
+            },
+            "connection_create": {
+                "title": "Connection ไม่ถูกต้อง",
+                "detail": "ส่ง '{\"kind\": \"…\", \"name\": \"…\"}' และจะส่ง \"config\" กับ \"secrets\" ('{\"NAME\": \"value\"}') ด้วยก็ได้"
+            },
+            "connection_update": {
+                "title": "Connection ไม่ถูกต้อง",
+                "detail": "ส่ง '{\"rowVersion\": n}' พร้อม \"name\", \"config\" หรือ \"secrets\" ('{\"NAME\": \"value\"}' หรือ null เพื่อลบ) ที่ต้องการเปลี่ยน"
+            },
+            "connection_kind": {
+                "title": "Connection ไม่ถูกต้อง",
+                "detail": "Grant ไม่มี connector ชื่อ \"{kind}\""
+            },
+            "connection_no_setup": {
+                "title": "Connection ไม่ถูกต้อง",
+                "detail": "ตั้ง Connection ของ {kind} จากที่นี่ไม่ได้"
+            },
+            "connection_misfit": {
+                "title": "Connection ไม่ถูกต้อง",
+                "detail": "การตั้งค่าบางอย่างใช้กับ Connection ของ {kind} ไม่ได้"
+            },
+            "connection_secret_absent": {
+                "title": "Connection ไม่ถูกต้อง",
+                "detail": "Secret ที่จะลบไม่ได้อยู่ใน Connection นี้"
+            },
+            "connection_secrets": {
+                "title": "Connection ไม่ถูกต้อง",
+                "detail": "Connection มี Secret ได้ไม่เกิน {max} ตัว"
+            },
+            "connection_retype": {
+                "title": "Connection ไม่ถูกต้อง",
+                "detail": "ต้องใส่ Secret บางตัวของ Connection {kind} นี้อีกครั้ง"
             }
         },
         "page_cursor": {
@@ -999,6 +1043,89 @@
             },
             "repositories": {
                 "message": "มี Repository ได้ไม่เกิน {max} รายการ"
+            }
+        },
+        "connection": {
+            "use_kinds": {
+                "message": "ใช้อย่างใดอย่างหนึ่งจาก {kinds}"
+            },
+            "no_setup": {
+                "message": "connector นี้ไม่ได้บอกว่าต้องกรอกการตั้งค่าอะไร"
+            },
+            "no_secret": {
+                "message": "ไม่มี Secret ชื่อนี้"
+            },
+            "secrets_max": {
+                "message": "มี Secret ได้ไม่เกิน {max} ตัว"
+            },
+            "name_line": {
+                "message": "ใส่ข้อความบรรทัดเดียว"
+            },
+            "name_empty": {
+                "message": "ต้องใส่ชื่อ"
+            },
+            "name_long": {
+                "message": "ชื่อยาวได้ไม่เกิน {max} อักขระ"
+            },
+            "depth": {
+                "message": "ซ้อนกันลึกเกินไป ให้การตั้งค่าซ้อนกันไม่กี่ชั้น"
+            },
+            "unstorable": {
+                "message": "มี U+0000 หรือ surrogate pair ครึ่งเดียว ซึ่งเก็บไม่ได้ เอาออก"
+            },
+            "config_size": {
+                "message": "เมื่อเป็น JSON ต้องไม่เกิน {kb} KB"
+            },
+            "half_pair": {
+                "message": "มี surrogate pair ครึ่งเดียว ซึ่งจะถูกเก็บเป็นอักขระอื่น ส่งค่าตามที่เป็นจริง"
+            },
+            "secret_size": {
+                "message": "ต้องไม่เกิน {kb} KB"
+            },
+            "secret_name": {
+                "message": "ใส่ชื่อเป็นตัวพิมพ์ใหญ่ เช่น PRIVATE_KEY"
+            },
+            "text": {
+                "message": "{label}: ใส่ข้อความบรรทัดเดียว ยาวไม่เกิน {max} อักขระ"
+            },
+            "url": {
+                "message": "{label}: ใส่ที่อยู่ https:// ที่ไม่มีชื่อผู้ใช้ query หรือ #fragment"
+            },
+            "number_large": {
+                "message": "{label}: ใส่ได้ไม่เกิน {max}"
+            },
+            "number_quoted": {
+                "message": "{label}: ใส่เป็นตัวเลข ไม่ใช่ข้อความในเครื่องหมายคำพูด"
+            },
+            "number_whole": {
+                "message": "{label}: ใส่จำนวนเต็มที่มากกว่า 0"
+            },
+            "list": {
+                "message": "{label}: ใส่รายการได้ไม่เกิน {max} บรรทัด"
+            },
+            "choice": {
+                "message": "{label}: เลือกอย่างใดอย่างหนึ่งจาก {options}"
+            },
+            "no_choices": {
+                "message": "{label}: connector นี้ไม่มีตัวเลือกให้เลือก"
+            },
+            "unknown_setting": {
+                "message": "ไม่ใช่การตั้งค่าของ Connection {kind} ใช้ {keys}"
+            },
+            "no_settings": {
+                "message": "Connection ของ {kind} ไม่มีการตั้งค่า"
+            },
+            "needed": {
+                "message": "ต้องใส่ {label}"
+            },
+            "unknown_secret": {
+                "message": "Connection ของ {kind} เก็บได้แค่ {names}"
+            },
+            "no_secrets": {
+                "message": "Connection ของ {kind} ไม่เก็บ Secret"
+            },
+            "retype": {
+                "message": "ต้องใส่ {label} อีกครั้ง เพราะการเปลี่ยน {field} จะส่งสิ่งที่สร้างจากค่านี้ไปที่อยู่ใหม่"
             }
         }
     },
@@ -1972,6 +2099,10 @@
             "older_release": {
                 "title": "คำขอใหญ่เกินไป",
                 "detail": "การตั้งค่านี้มีขนาดได้ไม่เกิน {kb} KB"
+            },
+            "connection": {
+                "title": "คำขอใหญ่เกินไป",
+                "detail": "คำขอเกี่ยวกับ Connection มีขนาดได้ไม่เกิน {max} KB"
             }
         },
         "not_json": {
@@ -2149,6 +2280,48 @@
                 "title": "Connection ถูกเปลี่ยน",
                 "detail": "Connection ถูกเปลี่ยนหลังจากที่คุณเปิดดู และที่อยู่อาจเป็นที่อื่นแล้ว จึงยังไม่บันทึกอะไร",
                 "hint": "ตรวจที่อยู่ของ Connection แล้วบันทึกอีกครั้ง"
+            },
+            "edit": {
+                "title": "ถูกเปลี่ยนหลังจากที่คุณเปิดดู",
+                "detail": "มีคนเปลี่ยน Connection นี้หลังจากที่คุณเปิด จึงยังไม่บันทึกอะไร",
+                "hint": "เปิดใหม่แล้วแก้อีกครั้ง"
+            }
+        },
+        "name_taken": {
+            "title": "ชื่อนี้ใช้แล้ว",
+            "detail": "องค์กรมี Connection ชื่อ \"{name}\" อยู่แล้ว เลือกชื่ออื่น"
+        },
+        "disabled": {
+            "test": {
+                "title": "ปิดใช้อยู่",
+                "detail": "Connection นี้ถูกปิดใช้อยู่ Grant จึงไม่ใช้และไม่ทดสอบ",
+                "hint": "เปิดใช้ก่อน"
+            }
+        },
+        "test_interrupted": {
+            "title": "การทดสอบถูกหยุด",
+            "detail": "การทดสอบ Connection นี้ถูกหยุดก่อนเสร็จ จึงยังไม่ได้ผลอะไร",
+            "hint": "ทดสอบอีกครั้ง"
+        },
+        "test_limited": {
+            "title": "ทดสอบบ่อยเกินไป",
+            "detail": "ทดสอบ Connection ได้ไม่เกิน {max} ครั้งต่อนาที เพราะแต่ละครั้งต้องเข้าสู่ระบบของผู้ให้บริการ ซึ่งใช้โควตาร่วมกับ Run",
+            "hint": "ทดสอบอีกครั้งในอีกหนึ่งนาที"
+        },
+        "untestable": {
+            "title": "ทดสอบไม่ได้",
+            "detail": "ยังทดสอบ Connection ของ {kind} จาก Grant ไม่ได้"
+        },
+        "in_use": {
+            "publish": {
+                "title": "Connection ถูกใช้อยู่",
+                "detail": "การตั้งค่าที่ Publish แล้วของโปรเจกต์ใช้ Connection นี้อยู่ จึงยังไม่ได้ลบ",
+                "hint": "Publish โปรเจกต์เหล่านั้นโดยไม่ใช้ Connection นี้ก่อน"
+            },
+            "again": {
+                "title": "Connection ถูกใช้อยู่",
+                "detail": "การตั้งค่าที่ Publish แล้วของโปรเจกต์ใช้ Connection นี้อยู่ จึงยังไม่ได้ลบ",
+                "hint": "มีการ Publish โปรเจกต์ระหว่างที่กำลังลบ ลองอีกครั้ง"
             }
         }
     },

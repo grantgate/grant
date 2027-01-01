@@ -147,7 +147,7 @@ describe('a step-up refusal on a page of settings', () => {
         ({ stepUpLacks: async () => lacks }) as unknown as OrgAuth
     const minutes = { minutes: 5 }
 
-    describe.each(['invite', 'admin', 'older_release'] as const)('of %s', (of) => {
+    describe.each(['invite', 'admin', 'older_release', 'limits', 'secret'] as const)('of %s', (of) => {
         it.each([
             ['auth.step_up_required', 'confirmation', minutes],
             ['auth.passkey_required', 'passkey', minutes],
