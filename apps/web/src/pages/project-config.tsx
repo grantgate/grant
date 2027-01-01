@@ -29,7 +29,7 @@ import {
 } from '../api.ts'
 import { requireFiniteConfigNumbers, requireStorableText } from '../config-json.ts'
 import { type Loaded, startingDocument, useProjectDraft } from '../draft-data.ts'
-import { draftSentence } from '../draft-refusal.ts'
+import { draftSentence, saidOfDraft } from '../draft-refusal.ts'
 import { termsHint, termsWord } from '../error-text.ts'
 import type { ErrorTerms, SettingsErrorWord } from '../error-words.ts'
 import { HelpButton } from '../help-button.tsx'
@@ -1296,7 +1296,7 @@ function Pending(props: {
                     ) : props.canPublish ? (
                         <>
                             {check.isPending && <p className="help">{t('config.checking')}</p>}
-                            <ErrorNote error={check.error} />
+                            <ErrorNote error={saidOfDraft(check.error)} />
                             {check.isError &&
                                 (check.error instanceof ApiError && STALE.includes(check.error.code) ? (
                                     <UiButton

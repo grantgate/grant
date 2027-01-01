@@ -455,6 +455,7 @@ describe('the language of the channel a card is in', () => {
     /** The published configuration with one channel to this space, in this language. */
     const channelled = (locale: 'en' | 'th', actions: object[] = [ship]) =>
         publishConfig(fixture(), revisionId, actions, {
+            project: { slug: 'web', name: 'Web', defaultChannel: 'team' },
             channels: [
                 { id: 'team', kind: 'google_chat', connection: connectionId, target: 'spaces/AAAA', locale }
             ]
@@ -546,7 +547,7 @@ describe('the language of the channel a card is in', () => {
         const other = ids.next()
         await store.createProject({ id: other, orgId, slug: 'api', name: 'Api', now: clock.now() })
         await publishConfig({ ...fixture(), projectId: other }, null, [ship], {
-            project: { slug: 'api', name: 'Api' },
+            project: { slug: 'api', name: 'Api', defaultChannel: 'team' },
             channels: [
                 {
                     id: 'team',
@@ -576,6 +577,20 @@ describe('the language of the channel a card is in', () => {
 
         expect((await told()).text).toMatch(/^[A-Z]/)
         expect((await told(button({ releaseId: ids.next() }))).text).toBe(NOT_HERE)
+    })
+
+    it('does not count a channel of the pressed card’s project that nothing routes to', async () => {
+        const chat = { kind: 'google_chat', connection: connectionId, target: 'spaces/AAAA' }
+        await publishConfig(fixture(), revisionId, [ship], {
+            project: { slug: 'web', name: 'Web', defaultChannel: 'team' },
+            channels: [
+                { ...chat, id: 'team', locale: 'th' },
+                { ...chat, id: 'old', locale: 'en' }
+            ]
+        })
+        await store.setProjectArchived(orgId, projectId, true, clock.now())
+
+        expect((await told()).text).toBe('โปรเจกต์นี้ถูก Archive จึงรันสิ่งใดในนี้ไม่ได้')
     })
 
     it('has the connector say in that language what it adds of its own', async () => {

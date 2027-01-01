@@ -1018,6 +1018,18 @@ const cases: Case[] = [
         }
     ],
     [
+        'a protected environment on a server that takes no passkey',
+        neither('auth.passkey_unavailable'),
+        async () => {
+            await publish({ environment: { protected: true } })
+            const runId = await waiting()
+            const user = person('admin')
+            const signedIn = people.get(user)
+            if (signedIn) Object.assign(signedIn, { passkeyAt: null, lacks: { unavailable: 'no https' } })
+            return { runId, user }
+        }
+    ],
+    [
         'a release that was rebuilt',
         neither('run.stale_revision'),
         async () => {
@@ -1057,6 +1069,18 @@ describe('the approval of a run', () => {
             const sent = await answer(post(app, user, `/${runId}/${verb}`, { comment: 'Checked' }))
             expect([sent.http === 200, sent.code ?? null]).toEqual([!refused[verb], refused[verb]])
         })
+    })
+
+    it('names that the server takes no passkey, where it is read and where it is refused', async () => {
+        await publish({ environment: { protected: true } })
+        const runId = await waiting()
+        const user = person('admin')
+        const signedIn = people.get(user)
+        if (signedIn) Object.assign(signedIn, { passkeyAt: null, lacks: { unavailable: 'no https' } })
+        const words = { id: 'auth.passkey_unavailable.decision', params: { why: 'no https' } }
+
+        expect((await approvalOf(runId, user)).mine).toMatchObject({ blocked: { words } })
+        expect(await answer(post(app, user, `/${runId}/approve`, {}))).toMatchObject({ words })
     })
 
     it('offers nothing more to someone who has decided, whose repeat records nothing', async () => {

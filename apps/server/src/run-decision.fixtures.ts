@@ -211,8 +211,6 @@ const WITHOUT_WORDS = [
     // What every route of an organization answers, not only these: another site, or no membership.
     'auth.forbidden',
     'auth.no_organization',
-    // Says why in the server's own words.
-    'auth.passkey_unavailable',
     // Only of a request that no page sends.
     'validation.failed',
     'request.too_large'

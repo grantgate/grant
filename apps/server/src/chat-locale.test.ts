@@ -9,11 +9,19 @@ const CONNECTION = { id: '0193d1f2-0000-7000-8000-00000000000c', orgId: 'org' }
 const SPACE = 'spaces/AAAA'
 const NOW = new Date('2026-12-10T10:00:00Z')
 
-/** A published configuration with one channel to the space, in this language. */
-const posting = (locale: 'en' | 'th') => ({
+const channel = (id: string, locale: 'en' | 'th') => ({
+    id,
+    kind: 'google_chat',
+    connection: CONNECTION.id,
+    target: SPACE,
+    locale
+})
+
+/** A published configuration whose default channel is to the space, in this language. */
+const posting = (locale: 'en' | 'th', more: object = {}) => ({
     document: {
         schemaVersion: SCHEMA_VERSION,
-        project: { slug: 'web', name: 'Web' },
+        project: { slug: 'web', name: 'Web', defaultChannel: 'team' },
         environments: [
             { id: 'staging', name: 'Staging' },
             { id: 'production', name: 'Production' }
@@ -21,9 +29,20 @@ const posting = (locale: 'en' | 'th') => ({
         releaseTypes: [releaseType],
         actions: [ship],
         rules: [],
-        channels: [{ id: 'team', kind: 'google_chat', connection: CONNECTION.id, target: SPACE, locale }]
+        channels: [channel('team', locale)],
+        ...more
     }
 })
+
+/** A promise, and what ends it. */
+function later<T>() {
+    let end: (value: T) => void = () => {}
+    const promise = new Promise<T>((resolve) => {
+        end = resolve
+    })
+
+    return { promise, end }
+}
 
 /** A store whose space has these projects, of which the connection takes those in `limit`. */
 function stored(projects: Record<string, ReturnType<typeof posting>>, limit?: string[]) {
@@ -52,6 +71,17 @@ describe('the language of a space', () => {
         ).toBe('en')
     })
 
+    it.each<[string, object]>([
+        ['nothing routes to', {}],
+        ['a route posts to', { routing: [{ id: 'news', channels: ['other'] }] }],
+        ['an action notifies', { actions: [{ ...ship, notify: [{ on: ['failed'], channels: ['other'] }] }] }]
+    ])('decides with a second channel only when cards go to it: %s it', async (used, more) => {
+        const two = posting('th', { channels: [channel('team', 'th'), channel('other', 'en')], ...more })
+        const spaces = spaceLocales(stored({ web: two }).reads, createTestClock(NOW))
+
+        expect(await spaces.of(CONNECTION, SPACE, signal())).toBe(used === 'nothing routes to' ? 'th' : 'en')
+    })
+
     it('is kept a minute for each space, and read again then', async () => {
         const clock = createTestClock(NOW)
         const { store, reads } = stored({ web: posting('th') })
@@ -65,8 +95,9 @@ describe('the language of a space', () => {
         expect(spaces.kept(CONNECTION, SPACE)).toBe('th')
         expect(store.listProjectsByChannel).toHaveBeenCalledTimes(1)
 
-        // Another space, or the same of another organization, is not that one.
+        // Another space, or the same of another connection or organization, is not that one.
         expect(spaces.kept(CONNECTION, 'spaces/BBBB')).toBe('en')
+        expect(spaces.kept({ ...CONNECTION, id: 'another' }, SPACE)).toBe('en')
         expect(spaces.kept({ ...CONNECTION, orgId: 'theirs' }, SPACE)).toBe('en')
 
         clock.advance(1)
@@ -97,6 +128,51 @@ describe('the language of a space', () => {
 
         expect(await spaces.of(CONNECTION, SPACE, signal())).toBe('en')
         expect(await spaces.of(CONNECTION, SPACE, signal())).toBe('th')
+    })
+
+    it('is read once for all who ask at the same time', async () => {
+        const { store, reads } = stored({ web: posting('th') })
+        const spaces = spaceLocales(reads, createTestClock(NOW))
+        const asked = () => spaces.of(CONNECTION, SPACE, signal())
+
+        expect(await Promise.all([asked(), asked(), asked()])).toEqual(['th', 'th', 'th'])
+        expect(store.listProjectsByChannel).toHaveBeenCalledTimes(1)
+    })
+
+    it('is not overwritten by an earlier read that ends later, and lasts from when it was read', async () => {
+        const clock = createTestClock(NOW)
+        const { store, reads } = stored({ web: posting('th') })
+        const spaces = spaceLocales(reads, clock)
+        const slow = later<ReturnType<typeof posting>>()
+        const started = later<void>()
+        store.getPublished.mockImplementationOnce(() => {
+            started.end()
+            return slow.promise
+        })
+
+        const given = new AbortController()
+        const first = spaces.of(CONNECTION, SPACE, given.signal)
+        await started.promise
+        given.abort()
+        expect(await first).toBe('en')
+
+        // Published meanwhile: this one is read later, and ends first.
+        expect(await spaces.of(CONNECTION, SPACE, signal())).toBe('th')
+        slow.end(posting('en'))
+        await new Promise((resolve) => setImmediate(resolve))
+        expect(spaces.kept(CONNECTION, SPACE)).toBe('th')
+
+        // A read that ends late is still kept, for what is left of its minute.
+        const other = later<ReturnType<typeof posting>>()
+        store.getPublished.mockImplementationOnce(() => other.promise)
+        const third = spaces.of(CONNECTION, 'spaces/BBBB', signal())
+        clock.advance(40_000)
+        other.end(posting('th', { channels: [{ ...channel('team', 'th'), target: 'spaces/BBBB' }] }))
+        expect(await third).toBe('th')
+        clock.advance(19_999)
+        expect(spaces.kept(CONNECTION, 'spaces/BBBB')).toBe('th')
+        clock.advance(1)
+        expect(spaces.kept(CONNECTION, 'spaces/BBBB')).toBe('en')
     })
 
     it('is not waited for once the request’s time is up', async () => {

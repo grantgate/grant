@@ -6,6 +6,7 @@
 import { type Action, type Channel, type Environment, parseConfig } from '@grantgate/config-model'
 import { matchesActionTarget, type ReleaseSummary } from '@grantgate/core'
 import type { ConfigStore, ProjectRow, ReleaseStore } from '@grantgate/db'
+import { postingChannels } from './chat-locale.ts'
 
 export type PressedReads = Pick<ConfigStore, 'findProject' | 'getRevision'> &
     Pick<ReleaseStore, 'getReleaseSummary'>
@@ -29,7 +30,7 @@ export interface Pressed {
     action: Action | null
     environment: Environment | null
     outdated: Outdated | null
-    /** The channels of that configuration; empty where it cannot be read. */
+    /** The channels that configuration sends cards to; empty where it cannot be read. */
     channels: Channel[]
 }
 
@@ -66,7 +67,7 @@ export async function readPressed(
         revisionId,
         action: found ?? null,
         environment: where ?? null,
-        channels: config?.channels ?? [],
+        channels: config ? postingChannels(config) : [],
         // First: a newer card or another action would not help while nothing can be run.
         outdated: project.archived
             ? 'project_archived'

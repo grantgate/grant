@@ -3,7 +3,7 @@
 // what was asked about there: the same for what does not exist and for what is another organization's.
 
 import type { Locale } from '@grantgate/card-model'
-import { type Channel, connectionRefusal, parseConfig } from '@grantgate/config-model'
+import { type Channel, connectionRefusal, type ProjectConfig, parseConfig } from '@grantgate/config-model'
 import type { Clock } from '@grantgate/core'
 import type { ConfigStore, ConnectionStore, InboundConnection } from '@grantgate/db'
 import { within } from './within.ts'
@@ -24,6 +24,17 @@ const KEPT_SPACES = 1000
 const heldIn = (channels: readonly Channel[], connectionId: string, space: string) =>
     channels.filter((channel) => channel.connection === connectionId && channel.target === space)
 
+/** The channels a card is sent to. One that nothing routes to says nothing of what a space is for. */
+export function postingChannels({ channels, routing, actions, project }: ProjectConfig): Channel[] {
+    const used = new Set([
+        project.defaultChannel,
+        ...routing.flatMap((route) => route.channels),
+        ...actions.flatMap((action) => action.notify.flatMap((each) => each.channels))
+    ])
+
+    return channels.filter((channel) => used.has(channel.id))
+}
+
 /** The language these channels of the space agree on, or undefined where none of them is it. */
 export function localeOf(
     channels: readonly Channel[],
@@ -38,12 +49,16 @@ export function localeOf(
 }
 
 /**
- * The languages of the spaces, as one process has read them. A space's is that of the channels to it in the
- * published configurations of the projects that may use the connection; English where there is none, where
- * they disagree, or where it cannot be read in time. Nothing here throws.
+ * The languages of the spaces, as one process has read them. A space's is that of the channels that post to it
+ * in the published configurations of the projects that may use the connection; English where there is none,
+ * where they disagree, or where it cannot be read in time. Nothing here throws.
  */
 export function spaceLocales(store: ChannelReads, clock: Clock, waitMs = WAIT_MS) {
-    const read = new Map<string, { locale: Locale; until: number }>()
+    /** What was read; `order` is that of the reads by when they began. */
+    const read = new Map<string, { locale: Locale; until: number; order: number }>()
+    /** The reads still waited for, shared by all who ask meanwhile. */
+    const looking = new Map<string, Promise<Locale>>()
+    let reads = 0
     const keyOf = ({ orgId, id }: Connection, space: string) => JSON.stringify([orgId, id, space])
 
     function held(connection: Connection, space: string) {
@@ -54,6 +69,8 @@ export function spaceLocales(store: ChannelReads, clock: Clock, waitMs = WAIT_MS
 
     async function look(connection: Connection, space: string) {
         const { id, orgId } = connection
+        const order = ++reads
+        const until = clock.now().getTime() + KEPT_MS
         const projects = await store.listProjectsByChannel(
             orgId,
             { connectionId: id, target: space },
@@ -69,18 +86,36 @@ export function spaceLocales(store: ChannelReads, clock: Clock, waitMs = WAIT_MS
             const published = await store.getPublished(project.id)
             const config = published && parseConfig(published.document).config
 
-            channels.push(...(config?.channels ?? []))
+            channels.push(...(config ? postingChannels(config) : []))
         }
 
         const locale = localeOf(channels, id, space) ?? 'en'
         const key = keyOf(connection, space)
 
+        // A slow read that ends after a later one has seen less than it.
+        if ((read.get(key)?.order ?? 0) > order) return locale
+
         // Anew at the end, so that the one dropped when there are too many is the one read longest ago.
         read.delete(key)
         if (read.size >= KEPT_SPACES) read.delete(read.keys().next().value as string)
-        read.set(key, { locale, until: clock.now().getTime() + KEPT_MS })
+        read.set(key, { locale, until, order })
 
         return locale
+    }
+
+    /** Takes a read out of those waited for, unless another has taken its place. */
+    function forget(key: string, reading: Promise<Locale> | undefined) {
+        if (looking.get(key) === reading) looking.delete(key)
+    }
+
+    function begin(key: string, connection: Connection, space: string) {
+        const reading = look(connection, space)
+        const done = () => forget(key, reading)
+
+        looking.set(key, reading)
+        reading.then(done, done)
+
+        return reading
     }
 
     return {
@@ -91,15 +126,25 @@ export function spaceLocales(store: ChannelReads, clock: Clock, waitMs = WAIT_MS
         async of(connection: Connection, space: string | undefined, signal: AbortSignal): Promise<Locale> {
             if (space === undefined) return 'en'
 
+            const key = keyOf(connection, space)
+            let reading: Promise<Locale> | undefined
+
             try {
-                return (
+                const locale =
                     held(connection, space) ??
-                    (await within(waitMs, signal, () => look(connection, space))) ??
-                    'en'
-                )
+                    (await within(waitMs, signal, () => {
+                        reading = looking.get(key) ?? begin(key, connection, space)
+                        return reading
+                    }))
+
+                if (locale) return locale
             } catch {
                 return 'en'
             }
+
+            // Given up on, and it may never end: who asks next reads anew.
+            forget(key, reading)
+            return 'en'
         }
     }
 }

@@ -1327,6 +1327,7 @@ export const SAYINGS = {
     'validation.failed.invitation_token': { fields: titled, params: {} },
     'auth.step_up_required.invite': { fields: titled, params: { minutes: 'number' } },
     'auth.passkey_required.invite': { fields: titled, params: { minutes: 'number' } },
+    'auth.passkey_unavailable.decision': { fields: titled, params: { minutes: 'number', why: 'quoted' } },
     'auth.passkey_unavailable.invite': { fields: titled, params: { minutes: 'number', why: 'quoted' } },
     'invitation.already_member.person': { fields: titled, params: {} },
     'invitation.already_member.you': { fields: titled, params: { organization: 'string' } },

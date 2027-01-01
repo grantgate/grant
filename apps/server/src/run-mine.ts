@@ -133,7 +133,7 @@ async function refusalOf(
         // As a POST would answer it, with nothing refused: this is a read.
         if (judged.problem.code !== 'auth.step_up_required') return blockedBy(judged.problem)
         const { id } = access.session.user
-        const refusal = await stepUpRefusal(ports.auth, id, ...STEP_UP_DECISION, false)
+        const refusal = await stepUpRefusal(ports.auth, id, ...STEP_UP_DECISION, false, 'decision')
         return blockedBy(wordedStepUp(refusal, 'decision'))
     }
     const { title, words } = said('approval.duplicate.mine', { title: 'You have already decided' })
