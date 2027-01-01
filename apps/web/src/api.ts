@@ -567,6 +567,8 @@ export interface ConnectionFieldSpec {
     key: string
     label: string
     help: string
+    /** Names the sentence of `help`, where the server has one for it. */
+    helpWords?: Words
     type: 'text' | 'url' | 'number' | 'list' | 'choice'
     required?: boolean
     options?: string[]
@@ -575,11 +577,18 @@ export interface ConnectionFieldSpec {
     sendsSecrets?: string[]
 }
 
+/** A sentence a connector says of its connections, with what names it. */
+export interface Explained {
+    help: string
+    helpWords?: Words
+}
+
 /** A secret a connector declares for its connections. */
 export interface ConnectionSecretSpec {
     name: string
     label: string
     help: string
+    helpWords?: Words
     required?: boolean
     multiline?: boolean
 }
@@ -654,8 +663,8 @@ export interface ConnectorKindView {
     connection: {
         fields: ConnectionFieldSpec[]
         secrets: ConnectionSecretSpec[]
-        otherSecrets?: { help: string }
-        endpoint?: { help: string }
+        otherSecrets?: Explained
+        endpoint?: Explained
         setup: { kind: 'form' }
     } | null
 }

@@ -3,6 +3,7 @@
 // declares little: what it says must still tell the person what to do.
 
 import type { ConnectionManifest } from '@grantgate/connector-sdk'
+import { untold } from '@grantgate/words/testing'
 import { describe, expect, it } from 'vitest'
 import { checkConfig, checkSecrets, keepsProjectSecrets } from './connection-form.ts'
 import { CONNECTORS } from './connectors.ts'
@@ -28,6 +29,25 @@ describe('the connection form check', () => {
         expect(checkConfig('Foo', manifest, { mode: 'a' }).issues[0]?.message).toBe(
             'Mode: This connector offers no choices for it'
         )
+    })
+})
+
+describe('what a connector says of its connections', () => {
+    it('is named, every sentence of it, so that a page can say it', () => {
+        const said = [...CONNECTORS.values()].flatMap(({ connection }) =>
+            connection
+                ? [
+                      ...connection.fields,
+                      ...connection.secrets,
+                      ...[connection.otherSecrets, connection.endpoint].flatMap((each) => each ?? [])
+                  ]
+                : []
+        )
+
+        expect(said.length).toBeGreaterThan(10)
+        for (const { help, helpWords } of said) {
+            expect(untold({ message: help, words: helpWords }), help).toEqual([])
+        }
     })
 })
 

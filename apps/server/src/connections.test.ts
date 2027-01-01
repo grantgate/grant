@@ -321,7 +321,10 @@ describe('connections over HTTP', () => {
                     capabilities: ['notifier', 'inbound'],
                     // What the connection's page adds under the endpoint URL.
                     connection: expect.objectContaining({
-                        endpoint: { help: expect.stringContaining('incoming webhooks') }
+                        endpoint: {
+                            help: expect.stringContaining('incoming webhooks'),
+                            helpWords: { id: 'connection_help.google_chat.endpoint' }
+                        }
                     })
                 }),
                 expect.objectContaining({ kind: 'http', executorKinds: ['http.request'] })
@@ -467,20 +470,17 @@ describe('connections over HTTP', () => {
             return [idsOf(body.words), ...(body.errors ?? []).map((issue) => idsOf(issue.words))]
         }
         const post = (body: Record<string, unknown>) => told(github(owner, body))
-        const misfit = (id: string) => ['validation.failed.connection_misfit', id]
+        const misfit = (id: string | string[]) => ['validation.failed.connection_misfit', id]
         const unfit = (id: string) => ['validation.failed.connection_create', id]
-        const needed = ['validation.connection.needed', 'english']
+        const needed = (help: string) => ['validation.connection.needed', `connection_help.github.${help}`]
 
         expect(await told(github(person({ [org]: 'member' })))).toEqual(['auth.forbidden.connections'])
         expect(await post({ kind: 'gitlab' })).toEqual([
             'validation.failed.connection_kind',
             'validation.connection.use_kinds'
         ])
-        expect(await post({ config: {} })).toEqual(['validation.failed.connection_misfit', needed])
-        expect(await post({ secrets: { WEBHOOK_SECRET: 'w' } })).toEqual([
-            'validation.failed.connection_misfit',
-            needed
-        ])
+        expect(await post({ config: {} })).toEqual(misfit(needed('client_id')))
+        expect(await post({ secrets: { WEBHOOK_SECRET: 'w' } })).toEqual(misfit(needed('private_key')))
 
         for (const [config, id] of [
             [{ clientId: 'x', owner: 'acme' }, 'unknown_setting'],

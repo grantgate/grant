@@ -1558,5 +1558,22 @@ export const SAYINGS = {
     'github.file_not_dispatched.ref': { fields: message, params: { file: 'string', ref: 'string' } },
     'github.file_not_dispatched.default': { fields: message, params: { file: 'string' } },
     'github.file_not_yaml.ref': { fields: message, params: { file: 'string', ref: 'string' } },
-    'github.file_not_yaml.default': { fields: message, params: { file: 'string' } }
+    'github.file_not_yaml.default': { fields: message, params: { file: 'string' } },
+    // What a connector says of each setting and secret of its connections
+    'connection_help.github.client_id': { fields: message, params: {} },
+    'connection_help.github.app_id': { fields: message, params: {} },
+    'connection_help.github.api_url': { fields: message, params: {} },
+    'connection_help.github.web_url': { fields: message, params: {} },
+    'connection_help.github.private_key': { fields: message, params: {} },
+    'connection_help.github.webhook_secret': { fields: message, params: {} },
+    'connection_help.google_chat.signer': { fields: message, params: {} },
+    'connection_help.google_chat.registration': { fields: message, params: {} },
+    'connection_help.google_chat.audiences': { fields: message, params: {} },
+    'connection_help.google_chat.client_email': { fields: message, params: {} },
+    'connection_help.google_chat.user_token_audiences': { fields: message, params: {} },
+    'connection_help.google_chat.service_account_key': { fields: message, params: {} },
+    'connection_help.google_chat.other_secrets': { fields: message, params: {} },
+    'connection_help.google_chat.endpoint': { fields: message, params: {} },
+    'connection_help.http.base_url': { fields: message, params: {} },
+    'connection_help.http.other_secrets': { fields: message, params: {} }
 } as const satisfies Record<string, Saying>

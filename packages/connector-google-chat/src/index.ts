@@ -7,7 +7,9 @@ import {
     type ConnectorModule,
     checkFailure,
     type HealthCheck,
-    SDK_VERSION
+    helpSaid,
+    SDK_VERSION,
+    said
 } from '@grantgate/connector-sdk'
 import { ChatClient } from './client.ts'
 import { clientEmailOf, type GoogleChatConfig, parseConfig } from './config.ts'
@@ -39,34 +41,57 @@ export const googleChat: ConnectorModule = {
                 {
                     key: 'signer',
                     label: 'Signer',
-                    help: 'The Service Account Email on the Chat API configuration page, or chat@system.gserviceaccount.com for a Chat app that is not an add-on.',
+                    ...helpSaid(
+                        said('connection_help.google_chat.signer', {
+                            message:
+                                'The Service Account Email on the Chat API configuration page, or chat@system.gserviceaccount.com for a Chat app that is not an add-on.'
+                        })
+                    ),
                     type: 'text',
                     example: 'service-123456789012@gcp-sa-gsuiteaddons.iam.gserviceaccount.com'
                 },
                 {
                     key: 'registration',
                     label: 'Registration',
-                    help: 'Leave empty to tell it from the signer.',
+                    ...helpSaid(
+                        said('connection_help.google_chat.registration', {
+                            message: 'Leave empty to tell it from the signer.'
+                        })
+                    ),
                     type: 'choice',
                     options: ['addon', 'chat_app']
                 },
                 {
                     key: 'audiences',
                     label: 'Audiences',
-                    help: 'A Chat app: its Cloud project number, and only that. An add-on: leave empty for this connection’s endpoint URL.',
+                    ...helpSaid(
+                        said('connection_help.google_chat.audiences', {
+                            message:
+                                'A Chat app: its Cloud project number, and only that. An add-on: leave empty for this connection’s endpoint URL.'
+                        })
+                    ),
                     type: 'list',
                     example: '123456789012'
                 },
                 {
                     key: 'clientEmail',
                     label: 'Service account email',
-                    help: 'Only for a key pasted as PEM: a JSON key names its own.',
+                    ...helpSaid(
+                        said('connection_help.google_chat.client_email', {
+                            message: 'Only for a key pasted as PEM: a JSON key names its own.'
+                        })
+                    ),
                     type: 'text'
                 },
                 {
                     key: 'userTokenAudiences',
                     label: 'User token audiences',
-                    help: 'An add-on’s OAuth client ID, as the Google Cloud console shows it, so that a mention is answered with what is ready. Leave empty not to use the user’s token.',
+                    ...helpSaid(
+                        said('connection_help.google_chat.user_token_audiences', {
+                            message:
+                                'An add-on’s OAuth client ID, as the Google Cloud console shows it, so that a mention is answered with what is ready. Leave empty not to use the user’s token.'
+                        })
+                    ),
                     type: 'list'
                 }
             ],
@@ -74,14 +99,26 @@ export const googleChat: ConnectorModule = {
                 {
                     name: 'SERVICE_ACCOUNT_KEY',
                     label: 'Service account key',
-                    help: 'The JSON key of the service account that posts as the Chat app, or its PEM key. Not needed to post to incoming webhooks only.',
+                    ...helpSaid(
+                        said('connection_help.google_chat.service_account_key', {
+                            message:
+                                'The JSON key of the service account that posts as the Chat app, or its PEM key. Not needed to post to incoming webhooks only.'
+                        })
+                    ),
                     multiline: true
                 }
             ],
-            otherSecrets: {
-                help: 'An incoming webhook URL, under the name a channel’s target gives, such as RELEASE_HOOK_URL.'
-            },
-            endpoint: { help: 'A connection that only posts to incoming webhooks does not need it.' },
+            otherSecrets: helpSaid(
+                said('connection_help.google_chat.other_secrets', {
+                    message:
+                        'An incoming webhook URL, under the name a channel’s target gives, such as RELEASE_HOOK_URL.'
+                })
+            ),
+            endpoint: helpSaid(
+                said('connection_help.google_chat.endpoint', {
+                    message: 'A connection that only posts to incoming webhooks does not need it.'
+                })
+            ),
             setup: { kind: 'form' }
         },
         notifier: {

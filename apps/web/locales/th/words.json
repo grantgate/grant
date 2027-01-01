@@ -4442,5 +4442,61 @@
                 "hint": "ไม่มีรายการให้เลือก พิมพ์ค่าเอง"
             }
         }
+    },
+    "connection_help": {
+        "github": {
+            "client_id": {
+                "message": "อยู่ในหน้าตั้งค่าของ GitHub App ใต้หัวข้อ About โดย Grant ใช้ค่านี้เข้าสู่ระบบในนามของ App"
+            },
+            "app_id": {
+                "message": "อยู่ในหน้าตั้งค่าของ GitHub App ใต้ About"
+            },
+            "api_url": {
+                "message": "ถ้าใช้ github.com ให้เว้นว่าง ถ้าเป็น GitHub Enterprise Server ให้ใส่ที่อยู่ของ API ถ้าเปลี่ยนค่านี้ต้องใส่ private key อีกครั้ง เพราะ token ที่ลงลายเซ็นด้วย key นี้จะถูกส่งมาที่นี่"
+            },
+            "web_url": {
+                "message": "ถ้าใช้ github.com ให้เว้นว่าง ถ้าเป็น GitHub Enterprise Server ให้ใส่ที่อยู่ของมัน"
+            },
+            "private_key": {
+                "message": "สร้างได้ที่ท้ายหน้าตั้งค่าของ GitHub App แล้ววางไฟล์ .pem ทั้งไฟล์"
+            },
+            "webhook_secret": {
+                "message": "ยังไม่ต้องใส่ Grant ไม่ได้รับ webhook จาก GitHub แต่ถาม GitHub เองว่า Run อยู่สถานะไหน"
+            }
+        },
+        "google_chat": {
+            "signer": {
+                "message": "Service Account Email ในหน้าตั้งค่า Chat API หรือ chat@system.gserviceaccount.com สำหรับ Chat app ที่ไม่ใช่ add-on"
+            },
+            "registration": {
+                "message": "เว้นว่างไว้ให้ดูจาก Signer"
+            },
+            "audiences": {
+                "message": "Chat app ให้ใส่หมายเลข Cloud project เท่านั้น add-on ให้เว้นว่างเพื่อใช้ Endpoint URL ของ Connection นี้"
+            },
+            "client_email": {
+                "message": "ใช้เมื่อวาง key แบบ PEM เท่านั้น key แบบ JSON บอกอีเมลของตัวเองอยู่แล้ว"
+            },
+            "user_token_audiences": {
+                "message": "OAuth client ID ของ add-on ตามที่ Google Cloud console แสดง เพื่อให้ตอบการ mention ด้วยสิ่งที่พร้อมแล้ว เว้นว่างถ้าไม่ต้องการใช้ token ของผู้ใช้"
+            },
+            "service_account_key": {
+                "message": "key แบบ JSON หรือ PEM ของ service account ที่โพสต์ในนาม Chat app ถ้าโพสต์ผ่าน incoming webhook อย่างเดียวไม่ต้องใส่"
+            },
+            "other_secrets": {
+                "message": "URL ของ incoming webhook ในชื่อที่ปลายทางของ Channel ระบุ เช่น RELEASE_HOOK_URL"
+            },
+            "endpoint": {
+                "message": "Connection ที่โพสต์ผ่าน incoming webhook อย่างเดียวไม่ต้องใช้"
+            }
+        },
+        "http": {
+            "base_url": {
+                "message": "ทุก Action ของ Connection นี้ส่งคำขอมาที่นี่ หรือไปยัง path ที่ต่อท้าย ใช้ได้แค่ https ที่ port 443 หรือ 8443 ถ้าเปลี่ยนต้องใส่ Secret ทุกตัวอีกครั้ง เพราะจะถูกส่งมาที่นี่"
+            },
+            "other_secrets": {
+                "message": "Secret ที่ Action ใช้ใน header หรือ auth เรียกตามชื่อ เช่น API_TOKEN เขียนเป็น '{{' secrets.API_TOKEN '}}'"
+            }
+        }
     }
 }

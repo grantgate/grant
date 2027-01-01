@@ -4,6 +4,7 @@ import { CONNECTION_STATUSES, EXECUTOR_KINDS, RESULT_MODES, SOURCE_KINDS } from 
 import type { JsonValue } from '@grantgate/connector-sdk'
 import { z } from 'zod'
 import type { RouteDoc } from './api-docs.ts'
+import { words } from './words.docs.ts'
 
 const help = { label: z.string(), help: z.string(), required: z.boolean().optional() }
 
@@ -86,6 +87,8 @@ const executor = z.strictObject({
         )
 })
 
+const explained = z.strictObject({ help: z.string(), helpWords: words.optional() })
+
 export const kind = z.strictObject({
     kind: z.string(),
     name: z.string(),
@@ -100,6 +103,7 @@ export const kind = z.strictObject({
                 z.strictObject({
                     key: z.string(),
                     ...help,
+                    helpWords: words.optional(),
                     type: z.enum(['text', 'url', 'number', 'list', 'choice']),
                     options: z.array(z.string()).optional(),
                     example: z.string().optional(),
@@ -107,10 +111,15 @@ export const kind = z.strictObject({
                 })
             ),
             secrets: z.array(
-                z.strictObject({ name: z.string(), ...help, multiline: z.boolean().optional() })
+                z.strictObject({
+                    name: z.string(),
+                    ...help,
+                    helpWords: words.optional(),
+                    multiline: z.boolean().optional()
+                })
             ),
-            otherSecrets: z.strictObject({ help: z.string() }).optional(),
-            endpoint: z.strictObject({ help: z.string() }).optional(),
+            otherSecrets: explained.optional(),
+            endpoint: explained.optional(),
             setup: z.strictObject({ kind: z.literal('form') })
         })
         .nullable()
