@@ -11,6 +11,8 @@ import type { ConnectorManifest, ConnectorModule } from '@grantgate/connector-sd
 import { createTestContext, fakeGitHub } from '@grantgate/connector-sdk/testing'
 import { uuidv7Generator } from '@grantgate/core'
 import { type ConnectionRow, openSqlite, type Store } from '@grantgate/db'
+import type { Joined, Words } from '@grantgate/words'
+import { untold } from '@grantgate/words/testing'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { fakeAuth, type Person, seatMember } from './auth.fixtures.ts'
 import type { ConnectionEvent, ConnectionLimitEvent } from './connections.ts'
@@ -55,6 +57,29 @@ const documentOf = (connection: string) => ({
         }
     ]
 })
+
+type Named = {
+    code: string
+    title: string
+    detail: string
+    hint?: string
+    words?: Words | Joined
+    errors?: Array<{ pointer: string; message: string; words?: Words | Joined }>
+}
+
+/** A refusal, once it and each thing it lists are seen to tell nothing beside their English. */
+async function named(response: Response) {
+    const body = (await response.json()) as Named
+
+    expect(untold(body), body.detail).toEqual([])
+    for (const issue of body.errors ?? []) expect(untold(issue), issue.message).toEqual([])
+
+    return body
+}
+
+/** The id of a sentence, or of each of several, \`english\` standing for one that has none. */
+const idsOf = (words: Words | Joined | undefined) =>
+    words && ('id' in words ? words.id : words.message?.map((each) => ('id' in each ? each.id : 'english')))
 
 /** A connection as a member who does not manage connections reads it: without who may use it. */
 const asMember = ({ projectIds: _theirs, ...view }: View & { projectIds?: unknown }) => view
@@ -432,6 +457,115 @@ describe('connections over HTTP', () => {
         }
 
         expect((await store.getConnection({ orgId: org }, view.id))?.name).toBe('GitHub (acme)')
+    })
+
+    it('names each refusal and each thing wrong, so that a page can say them', async () => {
+        const owner = person({ [org]: 'owner' })
+        const told = async (response: Response | Promise<Response>) => {
+            const body = await named(await response)
+
+            return [idsOf(body.words), ...(body.errors ?? []).map((issue) => idsOf(issue.words))]
+        }
+        const post = (body: Record<string, unknown>) => told(github(owner, body))
+        const misfit = (id: string) => ['validation.failed.connection_misfit', id]
+        const unfit = (id: string) => ['validation.failed.connection_create', id]
+        const needed = ['validation.connection.needed', 'english']
+
+        expect(await told(github(person({ [org]: 'member' })))).toEqual(['auth.forbidden.connections'])
+        expect(await post({ kind: 'gitlab' })).toEqual([
+            'validation.failed.connection_kind',
+            'validation.connection.use_kinds'
+        ])
+        expect(await post({ config: {} })).toEqual(['validation.failed.connection_misfit', needed])
+        expect(await post({ secrets: { WEBHOOK_SECRET: 'w' } })).toEqual([
+            'validation.failed.connection_misfit',
+            needed
+        ])
+
+        for (const [config, id] of [
+            [{ clientId: 'x', owner: 'acme' }, 'unknown_setting'],
+            [{ clientId: 'a\tb' }, 'text'],
+            [{ clientId: 'x', apiUrl: 'http://ghe.example.com' }, 'url'],
+            [{ clientId: 'x', appId: '12' }, 'number_quoted'],
+            [{ clientId: 'x', appId: 0 }, 'number_whole'],
+            [{ clientId: 'x', appId: 2 ** 60 }, 'number_large']
+        ] as const) {
+            expect(await post({ config })).toEqual(misfit(`validation.connection.${id}`))
+        }
+
+        expect(await post({ secrets: { PRIVATE_KEY: 'k', TOKEN: 't' } })).toEqual(
+            misfit('validation.connection.unknown_secret')
+        )
+        expect(
+            await post({
+                kind: 'google_chat',
+                config: { registration: 'bot', audiences: ['1', ''] },
+                secrets: {}
+            })
+        ).toEqual([
+            'validation.failed.connection_misfit',
+            'validation.connection.choice',
+            'validation.connection.list'
+        ])
+
+        for (const [body, id] of [
+            [{ name: '  ' }, 'name_empty'],
+            [{ name: 'x'.repeat(101) }, 'name_long'],
+            [{ name: 'two\nlines' }, 'name_line'],
+            [{ secrets: { private_key: 'x' } }, 'secret_name'],
+            [{ secrets: { TOKEN: 'x'.repeat(32 * 1024 + 1) } }, 'secret_size'],
+            [{ secrets: { TOKEN: 'ab\ud800cd' } }, 'half_pair'],
+            [{ config: { note: 'x'.repeat(16 * 1024) } }, 'config_size'],
+            [{ config: { note: 'a\u0000b' } }, 'unstorable']
+        ] as const) {
+            expect(await post(body)).toEqual(unfit(`validation.connection.${id}`))
+        }
+
+        const many = Object.fromEntries(Array.from({ length: 21 }, (_, i) => [`S${i}`, 'x']))
+        const deep = `{"kind":"github","name":"d","config":{"a":${'['.repeat(6000)}1${']'.repeat(6000)}}}`
+
+        expect(await post({ secrets: many })).toEqual(unfit('validation.connection.secrets_max'))
+        expect(await told(call(owner, 'POST', '', deep))).toEqual(unfit('validation.connection.depth'))
+        expect(await told(call(owner, 'POST', '', '{'))).toEqual(unfit('request.not_json'))
+        expect(await post({ config: { note: 'x'.repeat(1500 * 1024) } })).toEqual([
+            'request.too_large.connection'
+        ])
+
+        const view = await created(owner)
+        const patch = (body: Record<string, unknown>, id = view.id) =>
+            told(call(owner, 'PATCH', `/${id}`, body))
+
+        expect(await post({})).toEqual(['connection.name_taken'])
+        expect(await told(call(owner, 'GET', `/${ids.next()}`))).toEqual(['not_found.connection'])
+        expect(await patch({ rowVersion: 1 }, ids.next())).toEqual(['not_found.connection'])
+        expect(await patch({ rowVersion: 1, name: '' })).toEqual([
+            'validation.failed.connection_update',
+            'validation.connection.name_empty'
+        ])
+        expect(await patch({ rowVersion: 9 })).toEqual(['connection.changed.edit'])
+        expect(await patch({ rowVersion: 1, secrets: { NOPE: null } })).toEqual([
+            'validation.failed.connection_secret_absent',
+            'validation.connection.no_secret'
+        ])
+        expect(
+            await patch({ rowVersion: 1, config: { clientId: 'x', apiUrl: 'https://ghe.example.com' } })
+        ).toEqual(['validation.failed.connection_retype', 'validation.connection.retype'])
+
+        const http = await created(owner, {
+            kind: 'http',
+            name: 'Hooks',
+            config: { baseUrl: 'https://hooks.example.com' },
+            secrets: {}
+        })
+        const twenty = Object.fromEntries(Object.entries(many).slice(0, 20))
+
+        expect((await call(owner, 'PATCH', `/${http.id}`, { rowVersion: 1, secrets: twenty })).status).toBe(
+            200
+        )
+        expect(await patch({ rowVersion: 2, secrets: { ONE_MORE: 'x' } }, http.id)).toEqual([
+            'validation.failed.connection_secrets',
+            'validation.connection.secrets_max'
+        ])
     })
 
     it('says what is wrong with a connection it refuses', async () => {
@@ -1396,7 +1530,10 @@ describe('connections over HTTP', () => {
 
             expect(limited.status).toBe(429)
             expect(limited.headers.get('retry-after')).toBe('60')
-            expect(await limited.json()).toMatchObject({ code: 'connection.test_limited' })
+            expect(await named(limited)).toMatchObject({
+                code: 'connection.test_limited',
+                words: { id: 'connection.test_limited', params: { max: 6 } }
+            })
         })
 
         it('does not give a request about a newer version the result of a test of an older one', async () => {
@@ -1449,9 +1586,10 @@ describe('connections over HTTP', () => {
             )
 
             expect(refused.status).toBe(409)
-            expect(await refused.json()).toMatchObject({
+            expect(await named(refused)).toMatchObject({
                 code: 'connection.disabled',
-                hint: 'Turn it on first.'
+                hint: 'Turn it on first.',
+                words: { id: 'connection.disabled.test' }
             })
         })
 
@@ -1467,9 +1605,10 @@ describe('connections over HTTP', () => {
             )
 
             expect(untestable.status).toBe(422)
-            expect(await untestable.json()).toMatchObject({
+            expect(await named(untestable)).toMatchObject({
                 code: 'connection.untestable',
-                detail: 'GitHub connections cannot be tested from Grant yet.'
+                detail: 'GitHub connections cannot be tested from Grant yet.',
+                words: { id: 'connection.untestable', params: { kind: 'GitHub' } }
             })
             expect((await call(person({ [org]: 'member' }), 'POST', `/${view.id}/test`)).status).toBe(403)
             expect((await call(owner, 'POST', `/${ids.next()}/test`)).status).toBe(404)
@@ -1493,9 +1632,10 @@ describe('connections over HTTP', () => {
             )
 
             expect(stopped.status).toBe(503)
-            expect(await stopped.json()).toMatchObject({
+            expect(await named(stopped)).toMatchObject({
                 code: 'connection.test_interrupted',
-                hint: 'Test it again.'
+                hint: 'Test it again.',
+                words: { id: 'connection.test_interrupted' }
             })
             expect((await store.getConnection({ orgId: org }, view.id))?.status).toBe('pending')
 
@@ -1574,8 +1714,9 @@ describe('connections over HTTP', () => {
             const refused = await call(owner, 'DELETE', `/${repo.id.toUpperCase()}`)
 
             expect(refused.status).toBe(409)
-            expect(await refused.json()).toMatchObject({
+            expect(await named(refused)).toMatchObject({
                 code: 'connection.in_use',
+                words: { id: 'connection.in_use.publish' },
                 usages: [{ projectId: expect.any(String), path: expect.stringContaining('sources') }]
             })
             expect(await opened(repo.id, 'PRIVATE_KEY')).toBe(PRIVATE_KEY)

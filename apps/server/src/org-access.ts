@@ -209,7 +209,7 @@ export async function stepUpRefusal(
     then: string,
     refused = true,
     /** Set by who has the sentence for a server that takes no passkey; its reason is the server's own. */
-    of?: 'config' | 'invite' | 'admin' | 'older_release'
+    of?: 'config' | 'invite' | 'admin' | 'older_release' | 'limits' | 'secret'
 ): Promise<Problem> {
     const lacks = await auth.stepUpLacks(userId, refused)
 

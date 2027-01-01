@@ -46,7 +46,7 @@ export const noConnection = (c: Context) =>
     problem(c, {
         status: 404,
         code: 'not_found',
-        ...said('not_found.secret_connection', {
+        ...said('not_found.connection', {
             title: 'Connection not found',
             detail: 'There is no such connection in this organization.'
         })

@@ -719,6 +719,11 @@ describe("a project's secrets over HTTP", () => {
             })
             record.lacks = 'passkey'
             expect(await code(await put(who, 'PROD_TOKEN'))).toEqual([403, 'auth.passkey_required'])
+            record.lacks = { unavailable: 'no address is configured' }
+            expect(await (await put(who, 'PROD_TOKEN')).json()).toMatchObject({
+                code: 'auth.passkey_unavailable',
+                words: { id: 'auth.passkey_unavailable.secret' }
+            })
             // An unprotected name asks for no confirmation.
             expect((await put(who, `FREE_${who.id.slice(-4).toUpperCase()}`)).status).toBe(200)
             record.signedInAt = undefined

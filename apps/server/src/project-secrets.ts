@@ -219,7 +219,14 @@ export function projectSecretRoutes(options: ProjectSecretOptions): Hono {
 
             if (!isFresh(access.session, clock.now())) {
                 const what = 'Changing a secret that reaches a protected environment'
-                const refusal = await stepUpRefusal(auth, access.session.user.id, what, 'send it again')
+                const refusal = await stepUpRefusal(
+                    auth,
+                    access.session.user.id,
+                    what,
+                    'send it again',
+                    true,
+                    'secret'
+                )
 
                 return refused(problem(c, wordedStepUp(refusal, 'secret')))
             }
