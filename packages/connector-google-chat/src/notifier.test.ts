@@ -891,7 +891,12 @@ describe('a connection that only uses incoming webhooks', () => {
 
         expect(chat.messages).toHaveLength(1)
         expect(await notifier.health([target])).toEqual([
-            { id: 'webhook:WEBHOOK_RELEASES', status: 'ok', message: 'The webhook URL is set.' }
+            {
+                id: 'webhook:WEBHOOK_RELEASES',
+                status: 'ok',
+                message: 'The webhook URL is set.',
+                words: { id: 'google_chat.check.webhook_set' }
+            }
         ])
     })
 

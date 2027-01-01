@@ -22,10 +22,12 @@ import {
     type NotifierRenderOptions,
     type PlatformResponse,
     type RenderedMessage,
-    type ReplyLink
+    type ReplyLink,
+    said
 } from '@grantgate/connector-sdk'
 import { CHAT_API, ChatClient, jsonObject, MESSAGE, SPACE } from './client.ts'
 import type { GoogleChatConfig } from './config.ts'
+import { led } from './health.ts'
 
 const invalid = (message: string, hint: string) =>
     new ConnectorError('invalid_request', message, { retryable: false, sentToProvider: 'no', hint })
@@ -308,10 +310,14 @@ export function googleChatNotifier(
                 } catch (error) {
                     // A missing or contradicting signer: cards without buttons still post, but presses,
                     // mentions and replies cannot be checked. A warning, since posting alone works.
+                    const lead = said('google_chat.check.buttons_broken', {
+                        message: 'Buttons and replies will not work:'
+                    })
+
                     checks.push({
                         id: 'registration',
                         status: 'warn',
-                        message: `Buttons and replies will not work: ${checkFailure(error, 'registration', ctx.log).message}`
+                        ...led(lead, checkFailure(error, 'registration', ctx.log))
                     })
                 }
             }
@@ -323,7 +329,7 @@ export function googleChatNotifier(
                     account = {
                         id: 'service_account',
                         status: 'ok',
-                        message: 'The service account can sign in.'
+                        ...said('google_chat.check.signs_in', { message: 'The service account can sign in.' })
                     }
                 }
             } catch (error) {
@@ -344,11 +350,20 @@ export function googleChatNotifier(
                         const url = await ctx.secrets.getOptional(target.address)
 
                         return url && WEBHOOK.test(url.trim())
-                            ? { id, status: 'ok', message: 'The webhook URL is set.' }
+                            ? {
+                                  id,
+                                  status: 'ok',
+                                  ...said('google_chat.check.webhook_set', {
+                                      message: 'The webhook URL is set.'
+                                  })
+                              }
                             : {
                                   id,
                                   status: 'fail',
-                                  message: `The secret ${target.address} does not hold a Google Chat incoming webhook URL. Copy it from the space’s Apps & integrations > Webhooks; it starts with https://chat.googleapis.com/v1/spaces/.`
+                                  ...said('google_chat.check.not_a_webhook', {
+                                      params: { secret: target.address },
+                                      message: `The secret ${target.address} does not hold a Google Chat incoming webhook URL. Copy it from the space’s Apps & integrations > Webhooks; it starts with https://chat.googleapis.com/v1/spaces/.`
+                                  })
                               }
                     } catch (error) {
                         return fail(id, error)
@@ -356,12 +371,16 @@ export function googleChatNotifier(
                 }
 
                 const id = `space:${target.address}`
+                const space = { space: target.address }
 
                 if (!SPACE.test(target.address)) {
                     return {
                         id,
                         status: 'fail',
-                        message: `${target.address} is not a Google Chat space name; use one such as spaces/AAAA.`
+                        ...said('google_chat.check.not_a_space', {
+                            params: space,
+                            message: `${target.address} is not a Google Chat space name; use one such as spaces/AAAA.`
+                        })
                     }
                 }
 
@@ -370,7 +389,10 @@ export function googleChatNotifier(
                         id,
                         // As passing, or not, as what keeps Grant from signing in.
                         status: account?.status ?? 'fail',
-                        message: `Membership of ${target.address} cannot be checked until the service account signs in.`
+                        ...said('google_chat.check.membership_unknown', {
+                            params: space,
+                            message: `Membership of ${target.address} cannot be checked until the service account signs in.`
+                        })
                     }
                 }
 
@@ -379,7 +401,10 @@ export function googleChatNotifier(
                     return {
                         id,
                         status: 'ok',
-                        message: `${target.address} was not checked: Google Chat answered too slowly for this test to reach it.`
+                        ...said('google_chat.check.not_reached', {
+                            params: space,
+                            message: `${target.address} was not checked: Google Chat answered too slowly for this test to reach it.`
+                        })
                     }
                 }
 
@@ -388,7 +413,12 @@ export function googleChatNotifier(
                         operation: 'google_chat.space',
                         what: target.address
                     })
-                    return { id, status: 'ok', message: `The app is in ${target.address}.` }
+                    const found = said('google_chat.check.is_in', {
+                        params: space,
+                        message: `The app is in ${target.address}.`
+                    })
+
+                    return { id, status: 'ok', ...found }
                 } catch (error) {
                     return fail(id, error)
                 }
