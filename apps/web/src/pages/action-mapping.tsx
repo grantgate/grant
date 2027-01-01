@@ -17,6 +17,7 @@ import type {
 } from '../api.ts'
 import { isObject, member, type Step, same } from '../draft-document.ts'
 import type { Located } from '../draft-issues.ts'
+import { Finding } from '../said.tsx'
 import type { SectionForm } from './action-basics.tsx'
 import { useExecutors } from './actions.tsx'
 import { useBuilder } from './configure.tsx'
@@ -438,7 +439,11 @@ function Taken({
     return (
         <>
             {why && <p className="help">{t(list ? 'mapping.notReadAgain' : 'mapping.notRead', { why })}</p>}
-            {list?.unusable !== undefined && <p className="fault">{list.unusable}</p>}
+            {list?.unusable !== undefined && (
+                <p className="fault">
+                    <Finding issue={{ message: list.unusable, words: list.unusableWords }} />
+                </p>
+            )}
             {namesShort && <p className="help">{t('mapping.notAll')}</p>}
             {off.map(({ key, label, must }) => (
                 <p key={key} className="fault">

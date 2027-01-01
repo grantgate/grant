@@ -240,6 +240,27 @@ describe('the repositories of a GitHub connection', () => {
         ])
     })
 
+    it('names what to check where GitHub bars the only account’s list', async () => {
+        const { fake, lookup } = await connected({ repos: { 'acme/shop': repo(41) } })
+        fake.failNext('installationRepositories', { status: 403 })
+
+        expect((await refusal(lookup('repos'))).options.words).toMatchObject({
+            hint: [{ id: 'github.lookup_barred' }]
+        })
+    })
+
+    it.each<[string, string, FakeFailure]>([
+        ['fails', 'github.failed', { status: 500 }],
+        ['answers what is no list', 'github.unusable', { status: 200, body: {} }]
+    ])('names the reading of the installations when it %s', async (_, id, failure) => {
+        const { fake, lookup } = await connected({ repos })
+        fake.failNext('installations', failure)
+
+        expect((await refusal(lookup('repos'))).options.words).toMatchObject({
+            message: [{ id, params: { of: 'installations' } }]
+        })
+    })
+
     it('asks nothing of an enterprise account, which has no repositories', async () => {
         const { lookup, sent } = await connected({ repos: { 'acme/shop': repo(41) }, enterprise: [99] })
 
@@ -314,6 +335,11 @@ describe('the repositories of a GitHub connection', () => {
             'GitHub refused the installation token.',
             true
         ])
+        // Named, though the error is made again to be one that may be retried.
+        expect(error.options.words).toEqual({
+            message: [{ id: 'github.lookup_token_refused' }],
+            hint: [{ id: 'github.lookup_token_refused' }]
+        })
         expect(fake.counts.token).toBe(2)
         refusing = false
         expect(values(await lookup('repos'))).toEqual(['acme/shop'])
@@ -540,10 +566,20 @@ describe('the lists of one repository', () => {
     })
 
     it.each([
-        [403, 'GitHub refused to list the branches of acme/shop.', 'IP allow list'],
-        [404, 'GitHub found no branches to list in acme/shop.', 'still in the App installation'],
-        [500, 'Listing a repository’s branches failed: the provider answered HTTP 500.', 'having trouble']
-    ])('says what a %s means, without GitHub’s words', async (status, message, hint) => {
+        [403, 'GitHub refused to list the branches of acme/shop.', 'IP allow list', 'github.list_refused'],
+        [
+            404,
+            'GitHub found no branches to list in acme/shop.',
+            'still in the App installation',
+            'github.list_not_found'
+        ],
+        [
+            500,
+            'Listing a repository’s branches failed: the provider answered HTTP 500.',
+            'having trouble',
+            'github.failed'
+        ]
+    ])('says what a %s means, without GitHub’s words', async (status, message, hint, id) => {
         const { fake, lookup } = await connected({ repos })
         fake.failNext('branches', { status, body: { message: 'words of GitHub' } })
 
@@ -552,6 +588,7 @@ describe('the lists of one repository', () => {
         expect(error.message).toBe(message)
         expect(`${error.message} ${error.options.hint}`).toContain(hint)
         expect(`${error.message} ${error.options.hint}`).not.toContain('words of GitHub')
+        expect(error.options.words).toMatchObject({ message: [{ id }] })
     })
 
     const spent = {
@@ -704,6 +741,7 @@ describe('the inputs a workflow declares', () => {
                 incomplete: false,
                 unusable:
                     'deploy.yml on its default branch has no workflow_dispatch trigger, so Grant cannot start it. Add `on: workflow_dispatch` to the workflow.',
+                unusableWords: { id: 'github.file_not_dispatched.default', params: { file: 'deploy.yml' } },
                 notStartable: true
             })
         }
@@ -718,7 +756,8 @@ describe('the inputs a workflow declares', () => {
             items: [],
             incomplete: false,
             unusable:
-                'deploy.yml on its default branch is not YAML that Grant can read. Open it on GitHub, which shows what is wrong, and correct it; or type the inputs it declares.'
+                'deploy.yml on its default branch is not YAML that Grant can read. Open it on GitHub, which shows what is wrong, and correct it; or type the inputs it declares.',
+            unusableWords: { id: 'github.file_not_yaml.default', params: { file: 'deploy.yml' } }
         })
     })
 
@@ -866,7 +905,8 @@ describe('the inputs a workflow declares', () => {
         expect(await lookup('workflow_inputs', asked)).toEqual({
             items: [],
             incomplete: false,
-            unusable: 'deploy.yml is over 64 KB, so Grant does not read it. Type the inputs it declares.'
+            unusable: 'deploy.yml is over 64 KB, so Grant does not read it. Type the inputs it declares.',
+            unusableWords: { id: 'github.file_too_large', params: { file: 'deploy.yml', kb: 64 } }
         })
     })
 
@@ -961,7 +1001,13 @@ describe('the inputs a workflow declares', () => {
 
         expect(error).toMatchObject({
             message: 'The GitHub App may not read the files of acme/shop.',
-            options: { hint: expect.stringContaining('Contents: Read-only') }
+            options: {
+                hint: expect.stringContaining('Contents: Read-only'),
+                words: {
+                    message: [{ id: 'github.may_not_read_files', params: { repo: 'acme/shop' } }],
+                    hint: [{ id: 'github.may_not_read_files' }]
+                }
+            }
         })
     })
 

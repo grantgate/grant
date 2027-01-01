@@ -221,6 +221,8 @@ export interface LookupResult {
      * that cannot be started, say. The list is then empty.
      */
     unusable?: string
+    /** Names the sentence of `unusable`, where Grant has one for it. */
+    unusableWords?: Words
     /** With `unusable`: it cannot be started as it is written, which is more than that it cannot be read. */
     notStartable?: true
     /** With `incomplete`: every item is listed, and only what is said of some could not be told. */

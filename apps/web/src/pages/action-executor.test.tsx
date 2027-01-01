@@ -6,6 +6,7 @@ import { act } from 'react'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import type { ExecutorKindView } from '../api.ts'
 import { starterDocument } from '../draft-data.ts'
+import { chooseLocale } from '../i18n.ts'
 import {
     connectionAt,
     draftAt,
@@ -720,6 +721,27 @@ describe('what an action runs', () => {
         await reach('Workflow')
 
         expect(helpOf('Workflow')).toContain(note)
+    })
+
+    it('says in Thai under a box why what the list is of cannot be used', async () => {
+        await chooseLocale('th')
+        onTestFinished(async () => {
+            await chooseLocale('en', false)
+        })
+        server.lookups = {
+            workflows: {
+                items: [],
+                incomplete: false,
+                unusable: 'deploy.yml on its default branch has no workflow_dispatch trigger.',
+                unusableWords: { id: 'github.file_not_dispatched.default', params: { file: 'deploy.yml' } }
+            }
+        }
+        await open()
+
+        await reach('Workflow')
+
+        expect(helpOf('Workflow')).toContain('deploy.yml บน default branch ไม่มี trigger')
+        expect(helpOf('Workflow')).not.toContain('has no workflow_dispatch')
     })
 
     /** Lets the moment after typing, or before reading, pass. */

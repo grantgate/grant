@@ -5,11 +5,12 @@
 import { act, type ReactNode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { ApiError } from './api.ts'
 import { browserCheck, located } from './draft-issues.ts'
 import { chooseLocale } from './i18n.ts'
 import { type Found, Problems } from './pages/problems.tsx'
 import { Finding } from './said.tsx'
-import { Issues } from './ui.tsx'
+import { ErrorNote, Issues } from './ui.tsx'
 
 let root: Root
 let page: HTMLDivElement
@@ -151,5 +152,19 @@ describe('a finding with a sentence this page cannot word', () => {
         render(<Problems found={[{ ...(issue as Found), lead: 'Route “a”' }]} />)
 
         expect(page.querySelector('.fault')?.textContent).toContain('Route “a”: ไม่รู้จักฟิลด์ colour')
+    })
+})
+
+describe('a refusal that names its sentence as a connector does', () => {
+    it('is drawn in parts in Thai, the English one marked', async () => {
+        const words = { message: [{ id: 'github.lookup_token_refused' }, { english: 'Not Found' }] }
+        const error = new ApiError(502, 'provider.failed', 'GitHub refused it. Not Found', undefined, {
+            words
+        })
+        await thai()
+        render(<ErrorNote error={error} />)
+
+        expect(page.textContent).toContain('GitHub ไม่รับ installation token')
+        expect(english()).toEqual(['Not Found'])
     })
 })

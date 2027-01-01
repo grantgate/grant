@@ -111,6 +111,19 @@ describe('what the server says, as a page shows it', () => {
         )
     })
 
+    it('calls a repository’s list by the page’s own word', async () => {
+        await chooseLocale('th')
+        const params = { resource: 'tags', repo: 'acme/shop' }
+
+        expect(shownWords({ id: 'github.list_refused', params }, 'message', '').text).toBe(
+            'GitHub ไม่ยอมให้ดูรายการ Tag ของ acme/shop'
+        )
+        const failed = { of: 'list', name: 'branches', repo: '', status: 500 }
+        expect(shownWords({ id: 'github.failed', params: failed }, 'message', '').text).toContain(
+            'อ่านรายการ branch ของ Repository ไม่สำเร็จ'
+        )
+    })
+
     it('writes a list as the language does', async () => {
         await chooseLocale('th')
         const items = {

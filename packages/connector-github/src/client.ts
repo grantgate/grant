@@ -31,7 +31,18 @@ const invalid = ({ message, hint, words }: { message: string; hint?: string; wor
 /** What was being done at GitHub: as the English says it, and what names it. */
 export interface Operation {
     text: string
-    of: 'installation' | 'token' | 'start' | 'branch' | 'run' | 'cancel' | 'search'
+    of:
+        | 'installation'
+        | 'token'
+        | 'start'
+        | 'branch'
+        | 'run'
+        | 'cancel'
+        | 'search'
+        | 'installations'
+        | 'repositories'
+        | 'list'
+        | 'workflow'
     /** The workflow file, or the run's id. */
     name?: string
     repo?: string
@@ -465,9 +476,9 @@ export class GitHubClient {
     }
 
     /** What the App may ask with its own JWT, such as where it is installed. */
-    async asApp(path: string, operation: string): Promise<Response> {
+    async asApp(path: string, operation: Operation | string): Promise<Response> {
         const jwt = await this.#appJwt()
-        const response = await this.request(path, { operation, token: jwt.value })
+        const response = await this.request(path, { operation: textOf(operation), token: jwt.value })
 
         if (response.ok) return response
 

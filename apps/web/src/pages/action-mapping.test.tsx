@@ -5,6 +5,7 @@ import { act } from 'react'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import type { ExecutorKindView } from '../api.ts'
 import { starterDocument } from '../draft-data.ts'
+import { chooseLocale } from '../i18n.ts'
 import {
     connectionAt,
     draftAt,
@@ -585,6 +586,57 @@ describe('the keys a target takes', () => {
         expect(said()).toContain(words)
         expect(said()).not.toContain('It takes nothing of this name')
         expect(said()).not.toContain('It does not take grant_context')
+    })
+
+    it.each([
+        [
+            'a refusal, its sentence and what to do',
+            {
+                code: 'lookup.not_found',
+                detail: 'GitHub found no .github/workflows/deploy.yml in acme/web on its default branch.',
+                hint: 'Check the file name and the branch, and that the repository is still in the App installation.',
+                words: {
+                    message: [
+                        {
+                            id: 'github.file_not_found.default',
+                            params: { file: 'deploy.yml', repo: 'acme/web' }
+                        }
+                    ],
+                    hint: [
+                        {
+                            id: 'github.file_not_found.default',
+                            params: { file: 'deploy.yml', repo: 'acme/web' }
+                        }
+                    ]
+                }
+            },
+            'GitHub ไม่พบ .github/workflows/deploy.yml ใน acme/web บน default branch ตรวจชื่อไฟล์และ branch'
+        ],
+        [
+            'why the file cannot be used',
+            {
+                items: [],
+                incomplete: false,
+                unusable: 'deploy.yml on its default branch has no workflow_dispatch trigger.',
+                unusableWords: {
+                    id: 'github.file_not_dispatched.default',
+                    params: { file: 'deploy.yml' }
+                }
+            },
+            'deploy.yml บน default branch ไม่มี trigger แบบ workflow_dispatch'
+        ]
+    ])('says in Thai %s', async (_case, answer, words) => {
+        await chooseLocale('th')
+        onTestFinished(async () => {
+            await chooseLocale('en', false)
+        })
+        server.lookups = { workflow_inputs: answer }
+        await openOn({ tag: 'x' })
+
+        await reach(section().querySelector('input.input') as HTMLInputElement)
+
+        expect(document.body.textContent).toContain(words)
+        expect(document.body.textContent).not.toMatch(/GitHub found no|Check the file name|has no workflow/)
     })
 
     it.each([

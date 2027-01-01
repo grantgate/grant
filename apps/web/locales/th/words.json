@@ -124,6 +124,14 @@
             "connections": {
                 "title": "ต้องมีสิทธิ์ org.connections.manage",
                 "detail": "เฉพาะเจ้าของและผู้ดูแลองค์กรจัดการ Connection ขององค์กรได้"
+            },
+            "lookup_wide": {
+                "title": "ต้องมีสิทธิ์ project.configure",
+                "detail": "เฉพาะเจ้าของและผู้ดูแลองค์กรดูรายการทั้งหมดที่ Connection เข้าถึงได้ พิมพ์ Repository ในแบบ owner/name แล้วจะดู workflow, branch, Tag และ input ของ workflow ใน Repository นั้นได้สำหรับโปรเจกต์ที่คุณตั้งค่าได้"
+            },
+            "lookup_project": {
+                "title": "ต้องมีสิทธิ์ project.configure",
+                "detail": "การดูรายการที่ Connection เข้าถึงได้ต้องใช้โปรเจกต์ที่คุณตั้งค่าได้ ระบุด้วย ?project="
             }
         },
         "session_changed": {
@@ -1002,6 +1010,18 @@
             "connection_retype": {
                 "title": "Connection ไม่ถูกต้อง",
                 "detail": "ต้องใส่ Secret บางตัวของ Connection {kind} นี้อีกครั้ง"
+            },
+            "lookup_needed": {
+                "title": "คำขอไม่ถูกต้อง",
+                "detail": "ระบุว่าเป็นรายการของ {name} ใดด้วย ?{name}= ยาวไม่เกิน {max} อักขระ"
+            },
+            "lookup_param": {
+                "title": "คำขอไม่ถูกต้อง",
+                "detail": "?{name}= ยาวได้ไม่เกิน {max} อักขระ"
+            },
+            "lookup_query": {
+                "title": "คำขอไม่ถูกต้อง",
+                "detail": "?q= ยาวได้ไม่เกิน {max} อักขระ"
             }
         },
         "page_cursor": {
@@ -1641,10 +1661,10 @@
             "message": "{name} ของ Connection GitHub ต้องเป็น URL แบบ https://"
         },
         "failed": {
-            "message": "{of, select, installation {หา GitHub App installation} token {ขอ installation token จาก GitHub} start {สั่งรัน {name} ใน {repo}} branch {อ่าน default branch ของ {repo}} run {อ่าน Run {name} บน GitHub} cancel {ยกเลิก Run {name} บน GitHub} search {ค้นหา Run ของ {name}} other {เรียก GitHub}} ไม่สำเร็จ ผู้ให้บริการตอบ HTTP {status}"
+            "message": "{of, select, installation {หา GitHub App installation} token {ขอ installation token จาก GitHub} start {สั่งรัน {name} ใน {repo}} branch {อ่าน default branch ของ {repo}} run {อ่าน Run {name} บน GitHub} cancel {ยกเลิก Run {name} บน GitHub} search {ค้นหา Run ของ {name}} installations {อ่านรายการ installation ของ GitHub App} repositories {อ่านรายการ Repository ของ installation} list {อ่านรายการ {name, select, workflows {workflow} branches {branch} tags {Tag} other {{name}}} ของ Repository} workflow {อ่านไฟล์ workflow} other {เรียก GitHub}} ไม่สำเร็จ ผู้ให้บริการตอบ HTTP {status}"
         },
         "unusable": {
-            "message": "{of, select, installation {หา GitHub App installation} token {ขอ installation token จาก GitHub} start {สั่งรัน {name} ใน {repo}} branch {อ่าน default branch ของ {repo}} run {อ่าน Run {name} บน GitHub} cancel {ยกเลิก Run {name} บน GitHub} search {ค้นหา Run ของ {name}} other {เรียก GitHub}} แล้วได้ {answer, select, not_json {คำตอบที่ไม่ใช่ JSON} other {คำตอบที่ไม่มีข้อมูลที่ Grant ต้องใช้}}"
+            "message": "{of, select, installation {หา GitHub App installation} token {ขอ installation token จาก GitHub} start {สั่งรัน {name} ใน {repo}} branch {อ่าน default branch ของ {repo}} run {อ่าน Run {name} บน GitHub} cancel {ยกเลิก Run {name} บน GitHub} search {ค้นหา Run ของ {name}} installations {อ่านรายการ installation ของ GitHub App} repositories {อ่านรายการ Repository ของ installation} list {อ่านรายการ {name, select, workflows {workflow} branches {branch} tags {Tag} other {{name}}} ของ Repository} workflow {อ่านไฟล์ workflow} other {เรียก GitHub}} แล้วได้ {answer, select, not_json {คำตอบที่ไม่ใช่ JSON} other {คำตอบที่ไม่มีข้อมูลที่ Grant ต้องใช้}}"
         },
         "check_api_url": {
             "hint": "ตรวจว่า API URL ของ Connection ไปถึง GitHub โดยตรง ไม่ใช่ proxy หรือหน้า sign-in"
@@ -1800,6 +1820,80 @@
         },
         "wait_then_look": {
             "hint": "รอให้พ้น rate limit แล้วหา Run ที่มีอยู่ใน GitHub เริ่ม Run ใหม่เมื่อไม่มีอะไรเริ่มเท่านั้น"
+        },
+        "lookup_token_refused": {
+            "message": "GitHub ไม่รับ installation token",
+            "hint": "ลองอีกครั้ง Grant จะขอ token ใหม่"
+        },
+        "lookup_barred": {
+            "hint": "ตรวจว่า IP allow list ขององค์กรยอมให้เซิร์ฟเวอร์ Grant ผ่าน และ installation ของ App ไม่ได้ถูกพักไว้"
+        },
+        "may_not_read_files": {
+            "message": "GitHub App ไม่มีสิทธิ์อ่านไฟล์ของ {repo}",
+            "hint": "ให้สิทธิ์ {needs} กับ App ในการตั้งค่าของ App แล้วให้เจ้าของบัญชีอนุมัติ และตรวจว่า Repository อยู่ใน installation และ installation ไม่ได้ถูกพักไว้"
+        },
+        "may_not_list": {
+            "message": "GitHub App ไม่มีสิทธิ์ดูรายการ {resource, select, workflows {workflow} branches {branch} tags {Tag} other {{resource}}} ของ {repo}",
+            "hint": "ให้สิทธิ์ {needs} กับ App ในการตั้งค่าของ App แล้วให้เจ้าของบัญชีอนุมัติ และตรวจว่า Repository อยู่ใน installation และ installation ไม่ได้ถูกพักไว้"
+        },
+        "list_refused": {
+            "message": "GitHub ไม่ยอมให้ดูรายการ {resource, select, workflows {workflow} branches {branch} tags {Tag} other {{resource}}} ของ {repo}",
+            "hint": "ตรวจว่า IP allow list ขององค์กรยอมให้เซิร์ฟเวอร์ Grant ผ่าน และ installation ของ App ไม่ได้ถูกพักไว้"
+        },
+        "list_not_found": {
+            "message": "GitHub ไม่พบ {resource, select, workflows {workflow} branches {branch} tags {Tag} other {{resource}}} ให้ดูใน {repo}",
+            "hint": "ตรวจว่า Repository ยังอยู่ใน installation ของ App"
+        },
+        "file_not_found": {
+            "ref": {
+                "message": "GitHub ไม่พบ .github/workflows/{file} ใน {repo} บน {ref}",
+                "hint": "ตรวจชื่อไฟล์และ branch และตรวจว่า Repository ยังอยู่ใน installation ของ App"
+            },
+            "default": {
+                "message": "GitHub ไม่พบ .github/workflows/{file} ใน {repo} บน default branch",
+                "hint": "ตรวจชื่อไฟล์และ branch และตรวจว่า Repository ยังอยู่ใน installation ของ App"
+            }
+        },
+        "file_refused": {
+            "message": "GitHub ไม่ยอมให้อ่าน {file} ใน {repo}",
+            "hint": "ตรวจว่า IP allow list ขององค์กรยอมให้เซิร์ฟเวอร์ Grant ผ่าน และ installation ของ App ไม่ได้ถูกพักไว้"
+        },
+        "no_list": {
+            "message": "Connection ของ GitHub ไม่มีรายการนี้"
+        },
+        "workflow_template": {
+            "message": "workflow เขียนเป็น template จึงไม่มีไฟล์ใดไฟล์หนึ่งให้อ่าน พิมพ์ input ที่ workflow ประกาศไว้เอง"
+        },
+        "name_workflow": {
+            "message": "ระบุ workflow ด้วยชื่อไฟล์ เช่น deploy.yml เพื่อดู input"
+        },
+        "branch_template": {
+            "message": "branch เขียนเป็น template จึงไม่มีไฟล์ใดไฟล์หนึ่งให้อ่าน พิมพ์ input ที่ workflow ประกาศไว้เอง"
+        },
+        "file_too_large": {
+            "message": "{file} ใหญ่เกิน {kb} KB Grant จึงไม่อ่าน พิมพ์ input ที่ไฟล์ประกาศไว้เอง"
+        },
+        "file_unreadable": {
+            "message": ".github/workflows/{file} ใน {repo} ไม่ใช่ไฟล์ที่ Grant อ่านได้ ตรวจชื่อ workflow"
+        },
+        "file_not_utf8": {
+            "message": "{file} ไม่ใช่ข้อความแบบ UTF-8 บันทึกเป็น UTF-8 แล้ว push อีกครั้ง หรือพิมพ์ input ที่ไฟล์ประกาศไว้เอง"
+        },
+        "file_not_dispatched": {
+            "ref": {
+                "message": "{file} บน {ref} ไม่มี trigger แบบ workflow_dispatch Grant จึงสั่งรันไม่ได้ เพิ่ม `on: workflow_dispatch` ใน workflow"
+            },
+            "default": {
+                "message": "{file} บน default branch ไม่มี trigger แบบ workflow_dispatch Grant จึงสั่งรันไม่ได้ เพิ่ม `on: workflow_dispatch` ใน workflow"
+            }
+        },
+        "file_not_yaml": {
+            "ref": {
+                "message": "{file} บน {ref} ไม่ใช่ YAML ที่ Grant อ่านได้ เปิดดูบน GitHub ซึ่งจะบอกว่าผิดตรงไหนแล้วแก้ หรือพิมพ์ input ที่ไฟล์ประกาศไว้เอง"
+            },
+            "default": {
+                "message": "{file} บน default branch ไม่ใช่ YAML ที่ Grant อ่านได้ เปิดดูบน GitHub ซึ่งจะบอกว่าผิดตรงไหนแล้วแก้ หรือพิมพ์ input ที่ไฟล์ประกาศไว้เอง"
+            }
         }
     },
     "egress": {
@@ -2295,6 +2389,11 @@
             "test": {
                 "title": "ปิดใช้อยู่",
                 "detail": "Connection นี้ถูกปิดใช้อยู่ Grant จึงไม่ใช้และไม่ทดสอบ",
+                "hint": "เปิดใช้ก่อน"
+            },
+            "lookup": {
+                "title": "ปิดใช้อยู่",
+                "detail": "Connection นี้ถูกปิดใช้อยู่ Grant จึงไม่ใช้",
                 "hint": "เปิดใช้ก่อน"
             }
         },
@@ -4316,6 +4415,32 @@
         },
         "field_type": {
             "message": "ช่อง {field} ต้องเป็นข้อความ URL หรืออ้างอิง image"
+        }
+    },
+    "lookup": {
+        "limited": {
+            "person": {
+                "title": "ขอบ่อยเกินไป",
+                "detail": "อ่านรายการได้ไม่เกิน {max} ครั้งต่อนาทีต่อคน",
+                "hint": "ลองอีกครั้งในอีกหนึ่งนาที หรือพิมพ์ค่าเอง"
+            },
+            "connection": {
+                "title": "ขอบ่อยเกินไป",
+                "detail": "อ่านรายการของ Connection จากผู้ให้บริการได้ไม่เกิน {max} ครั้งต่อนาที เพราะใช้โควตาร่วมกับ Run",
+                "hint": "ลองอีกครั้งในอีกหนึ่งนาที หรือพิมพ์ค่าเอง"
+            }
+        },
+        "unsupported": {
+            "offers": {
+                "title": "ไม่มีรายการนี้",
+                "detail": "Connection ของ {kind} ไม่มีรายการนี้",
+                "hint": "มีรายการ {lists}"
+            },
+            "none": {
+                "title": "ไม่มีรายการนี้",
+                "detail": "Connection ของ {kind} ไม่มีรายการนี้",
+                "hint": "ไม่มีรายการให้เลือก พิมพ์ค่าเอง"
+            }
         }
     }
 }

@@ -8,6 +8,7 @@ import { useTranslation } from 'react-i18next'
 import type { ExecutorSettingView } from '../api.ts'
 import { member, same } from '../draft-document.ts'
 import { whyText } from '../error-text.ts'
+import { shownWords } from '../server-words.ts'
 import { useBuilder } from './configure.tsx'
 
 /** One list of a connection, and what it is of. */
@@ -113,7 +114,11 @@ export function useSuggestions(ask: Ask | undefined, typed: string) {
         /** Why the list is not there, or not whole. */
         note: why
             ? `${t(data?.items.length ? 'mapping.listCouldNotRead' : 'mapping.noSuggestions')} ${why}`
-            : (data?.unusable ?? (data?.incomplete ? t('mapping.notAllSuggested') : undefined)),
+            : data?.unusable
+              ? shownWords(data.unusableWords, 'message', data.unusable).text
+              : data?.incomplete
+                ? t('mapping.notAllSuggested')
+                : undefined,
         focus: () => setFocused(true),
         blur: () => {
             if (!windowLeft()) setFocused(false)
