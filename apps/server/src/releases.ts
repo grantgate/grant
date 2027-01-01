@@ -15,6 +15,7 @@ import {
     type ReleaseSummary
 } from '@grantgate/core'
 import type { ConfigStore, ProjectRow, RevisionRow } from '@grantgate/db'
+import { said, type Words } from '@grantgate/words'
 import { type Context, Hono, type MiddlewareHandler } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { z } from 'zod'
@@ -206,18 +207,22 @@ export async function takingReleases(
     projects: Pick<ConfigStore, 'getPublished'>,
     releaseTypesOf: ReturnType<typeof releaseTypeReader>,
     project: ProjectRow,
-    again: string
+    again: 'announce again' | 'create the release again'
 ) {
     const no = (response: Response) => ({ ok: false as const, response })
+    const next = again === 'announce again' ? 'announce' : 'create'
 
     if (project.archived) {
         return no(
             problem(c, {
                 status: 409,
                 code: 'project.archived',
-                title: 'Project archived',
-                detail: `Project ${project.slug} is archived, so it takes no new releases.`,
-                hint: `Restore it with PATCH /api/v1/projects/${project.slug} and {"archived": false}, then ${again}.`
+                ...said('project.archived.releases', {
+                    params: { slug: project.slug, next },
+                    title: 'Project archived',
+                    detail: `Project ${project.slug} is archived, so it takes no new releases.`,
+                    hint: `Restore it with PATCH /api/v1/projects/${project.slug} and {"archived": false}, then ${again}.`
+                })
             })
         )
     }
@@ -229,9 +234,12 @@ export async function takingReleases(
             problem(c, {
                 status: 409,
                 code: 'project.not_published',
-                title: 'Project not published',
-                detail: `Project ${project.slug} has no published configuration, so it has no release types yet.`,
-                hint: `Publish the project configuration in Grant, then ${again}.`
+                ...said('project.not_published.releases', {
+                    params: { slug: project.slug, next },
+                    title: 'Project not published',
+                    detail: `Project ${project.slug} has no published configuration, so it has no release types yet.`,
+                    hint: `Publish the project configuration in Grant, then ${again}.`
+                })
             })
         )
     }
@@ -243,9 +251,16 @@ export async function takingReleases(
             problem(c, {
                 status: 409,
                 code: 'config.unreadable',
-                title: 'Published configuration unreadable',
-                detail: `This Grant cannot read the published configuration of project ${project.slug} (schemaVersion ${published.schemaVersion}): ${releaseTypes.message}`,
-                hint: 'Upgrade Grant if the configuration is newer than it, or publish the configuration again.'
+                ...said('config.unreadable.published', {
+                    params: {
+                        project: project.slug,
+                        version: published.schemaVersion,
+                        why: releaseTypes.message
+                    },
+                    title: 'Published configuration unreadable',
+                    detail: `This Grant cannot read the published configuration of project ${project.slug} (schemaVersion ${published.schemaVersion}): ${releaseTypes.message}`,
+                    hint: 'Upgrade Grant if the configuration is newer than it, or publish the configuration again.'
+                })
             })
         )
     }
@@ -253,8 +268,11 @@ export async function takingReleases(
     return { ok: true as const, revisionId: published.id, releaseTypes: releaseTypes.types }
 }
 
-/** What core made of a release that was sent, as both ways of sending one answer it. */
-export function answered(c: Context, result: AnnounceResult, refused: string) {
+/**
+ * What core made of a release that was sent, as both ways of sending one answer it. `named` is the title's
+ * own words, where a person reads the refusal.
+ */
+export function answered(c: Context, result: AnnounceResult, refused: string, named?: Words) {
     if (!result.ok) {
         const { error } = result
 
@@ -266,6 +284,9 @@ export function answered(c: Context, result: AnnounceResult, refused: string) {
                 title: refused,
                 detail: error.message,
                 ...(error.hint && { hint: error.hint }),
+                ...((named || error.words) && {
+                    words: { ...(named && { title: [named] }), ...error.words }
+                }),
                 ...(error.details !== undefined && { details: error.details })
             },
             error.status === 503 ? { 'retry-after': '2' } : {}

@@ -211,10 +211,14 @@ export function releaseActionRoutes({ auth, store, clock, checks, log }: Release
         if (project.archived) return archived(project)
         const revisionId = project.publishedRevisionId
         if (!revisionId) {
-            return conflict('project.not_published', {
-                title: 'Project not published',
-                detail: `Project ${project.slug} has no published configuration, so there is nothing to run yet. Publish it first.`
-            })
+            return conflict(
+                'project.not_published',
+                said('project.not_published.actions', {
+                    params: { slug: project.slug },
+                    title: 'Project not published',
+                    detail: `Project ${project.slug} has no published configuration, so there is nothing to run yet. Publish it first.`
+                })
+            )
         }
         // Every write to a release raises its row version, and every publish makes a new revision. A run
         // raises neither, so what the runs say of where the release is deployed is in the key too.

@@ -1199,7 +1199,10 @@ describe('what the open draft would offer', () => {
         exec('UPDATE project SET published_revision_id = NULL')
 
         expect((await readDraft()).http).toBe(200)
-        expect(await read()).toMatchObject({ http: 409, body: { code: 'project.not_published' } })
+        expect(await read()).toMatchObject({
+            http: 409,
+            body: { code: 'project.not_published', words: { id: 'project.not_published.actions' } }
+        })
         exec("UPDATE project SET archived_at = '2026-01-01T00:00:00.000Z'")
         expect(await readDraft()).toMatchObject({ http: 409, body: { code: 'project.archived' } })
     })

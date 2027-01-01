@@ -6,11 +6,12 @@
 import { RELEASE_STATUSES, type ReleaseStatus } from '@grantgate/config-model'
 import { deploymentsOf, type KeptChange, type ReleaseRecord, type ReleaseSummary } from '@grantgate/core'
 import type { ConfigStore, ProjectRow, ReleaseEventRow, ReleaseStore, RunReadStore } from '@grantgate/db'
+import { said, type Words } from '@grantgate/words'
 import { type Context, Hono } from 'hono'
 import type { z } from 'zod'
 import { describe } from './api-docs.ts'
 import { type OrgAuth, orgAccess } from './org-access.ts'
-import { cursorTime, cursorUuid, readPage, writeCursor } from './paging.ts'
+import { cursorTime, cursorUuid, filterRefusal, readPage, writeCursor } from './paging.ts'
 import { problem } from './problem.ts'
 import { whereRan } from './release-ran.ts'
 import * as api from './release-reads.docs.ts'
@@ -69,10 +70,10 @@ export const eventView = (event: ReleaseEventRow) => {
     }
 }
 
-const notFound = (c: Context, detail: string) =>
-    problem(c, { status: 404, code: 'not_found', title: 'Not found', detail })
+const notFound = (c: Context, answer: { title: string; detail: string; words: Words }) =>
+    problem(c, { status: 404, code: 'not_found', ...answer })
 
-type FilterError = { pointer: string; code: string; message: string }
+type FilterError = { pointer: string; code: string; message: string; words?: Words }
 
 type Filter =
     | { ok: true; releaseTypeId?: string; statuses?: ReleaseStatus[]; search?: string }
@@ -87,6 +88,12 @@ const FILTER_NAMES: Record<string, string> = {
     '/cursor': 'cursor'
 }
 
+/** Why one filter is not taken: its message, and what names it inside the refusal's detail. */
+const why = (message: string, named: (detail: string) => { words: Words }) => ({
+    message,
+    words: named(message).words
+})
+
 /** U+0000 or half of a surrogate pair: Postgres cannot compare them, so no release has one. */
 const unreadable = (pointer: string, value: string | undefined): FilterError[] =>
     value !== undefined && UNSTORABLE.test(value)
@@ -94,7 +101,9 @@ const unreadable = (pointer: string, value: string | undefined): FilterError[] =
               {
                   pointer,
                   code: 'invalid',
-                  message: 'Has U+0000 or half of a surrogate pair, which no tag or type holds.'
+                  ...why('Has U+0000 or half of a surrogate pair, which no tag or type holds.', (detail) =>
+                      said('release.filter.unstorable', { detail })
+                  )
               }
           ]
         : []
@@ -107,20 +116,43 @@ function readFilter(c: Context): Filter {
     const statuses = status === undefined ? undefined : status.split(',')
     const errors = [
         ...(type !== undefined && (type.length < 1 || type.length > 200)
-            ? [{ pointer: '/type', code: 'invalid', message: 'A release type id, 1 to 200 characters.' }]
+            ? [
+                  {
+                      pointer: '/type',
+                      code: 'invalid',
+                      ...why('A release type id, 1 to 200 characters.', (detail) =>
+                          said('release.filter.type', { detail })
+                      )
+                  }
+              ]
             : []),
         ...(statuses?.some((value) => !(RELEASE_STATUSES as readonly string[]).includes(value))
             ? [
                   {
                       pointer: '/status',
                       code: 'invalid',
-                      message: `One or more of ${RELEASE_STATUSES.join(', ')}, separated by commas.`
+                      ...why(
+                          `One or more of ${RELEASE_STATUSES.join(', ')}, separated by commas.`,
+                          (detail) =>
+                              said('release.filter.status', {
+                                  params: { statuses: [...RELEASE_STATUSES] },
+                                  detail
+                              })
+                      )
                   }
               ]
             : []),
         // What is searched for: spaces around a tag are no part of it.
         ...(search !== undefined && search.trim().length > MAX_SEARCH
-            ? [{ pointer: '/q', code: 'invalid', message: `At most ${MAX_SEARCH} characters.` }]
+            ? [
+                  {
+                      pointer: '/q',
+                      code: 'invalid',
+                      ...why(`At most ${MAX_SEARCH} characters.`, (detail) =>
+                          said('release.filter.search', { params: { max: MAX_SEARCH }, detail })
+                      )
+                  }
+              ]
             : []),
         ...unreadable('/type', type),
         ...unreadable('/q', search)
@@ -166,10 +198,7 @@ export function releaseReadRoutes({ auth, projects, releases, log }: ReleaseRead
             return problem(c, {
                 status: 422,
                 code: 'validation.failed',
-                title: 'Invalid filter',
-                detail: `Change ${errors
-                    .map((error) => `${FILTER_NAMES[error.pointer]} (${error.message.replace(/\.$/, '')})`)
-                    .join(' and ')}, then list again.`,
+                ...filterRefusal(FILTER_NAMES, errors),
                 errors
             })
         }
@@ -179,7 +208,14 @@ export function releaseReadRoutes({ auth, projects, releases, log }: ReleaseRead
         const project = await projects.findProject(scope.orgId, ref)
 
         if (!project) {
-            return notFound(c, `There is no project ${ref} in this organization.`)
+            return notFound(
+                c,
+                said('not_found.config_project', {
+                    params: { ref },
+                    title: 'Not found',
+                    detail: `There is no project ${ref} in this organization.`
+                })
+            )
         }
 
         const { ok: _ok, ...query } = filter
@@ -244,7 +280,13 @@ export function releaseReadRoutes({ auth, projects, releases, log }: ReleaseRead
         const project = release && (await projects.findProject(scope.orgId, release.projectId))
 
         if (!release || !project) {
-            return notFound(c, 'There is no such release in this organization.')
+            return notFound(
+                c,
+                said('not_found.release_actions', {
+                    title: 'Not found',
+                    detail: 'There is no such release in this organization.'
+                })
+            )
         }
 
         // One more than shown, to know whether older ones are left out.

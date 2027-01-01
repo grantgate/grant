@@ -806,6 +806,58 @@ describe('a release the server refuses', () => {
         expect(container.querySelector('img, b, a[href^="javascript"]')).toBeNull()
     })
 
+    it('says in Thai why a release made by hand is refused, at the form and beside each field', async () => {
+        const words = (id: string, params?: Record<string, string>) => ({ id, ...(params && { params }) })
+        const field = words('release.field_invalid.url', { label: 'Image' })
+        await refused(
+            refusal('release.invalid_fields', {
+                detail: 'Image must be an https:// URL.',
+                hint: 'Fix the field values and create the release again.',
+                words: {
+                    title: [words('release.not_created')],
+                    message: [field],
+                    hint: [words('release.invalid_fields_fix', { by: 'hand' })]
+                },
+                details: {
+                    issues: [{ field: 'image', message: 'Image must be an https:// URL', words: field }]
+                }
+            })
+        )
+
+        await act(async () => {
+            await chooseLocale('th', false)
+        })
+
+        expect(alert()).toBe('Image ต้องเป็น URL แบบ https://แก้ค่าของ field แล้วสร้าง Release อีกครั้ง')
+        expect(describedAs('field-image')).toContain('Image ต้องเป็น URL แบบ https://')
+        expect(describedAs('field-image')).not.toContain('must be')
+        expect(container.querySelector('#field-image-mistake [lang="en"]')).toBeNull()
+
+        await act(async () => {
+            await chooseLocale('en', false)
+        })
+        expect(describedAs('field-image')).toContain('Image must be an https:// URL')
+    })
+
+    it('marks as English what it cannot say of a field, and of a body that is not valid', async () => {
+        await refused(
+            refusal('validation.failed', {
+                errors: [{ pointer: '/tag', code: 'too_big', message: 'Too long' }]
+            })
+        )
+
+        await act(async () => {
+            await chooseLocale('th', false)
+        })
+
+        const english = [...container.querySelectorAll('[role="alert"] li [lang="en"]')]
+        expect(english.map((each) => each.textContent)).toEqual(['Too long'])
+
+        await act(async () => {
+            await chooseLocale('en', false)
+        })
+    })
+
     it('lists what a body that is not valid has wrong', async () => {
         await refused(refusal('validation.failed', { errors: [{ pointer: '/tag', message: 'Too long' }] }))
 

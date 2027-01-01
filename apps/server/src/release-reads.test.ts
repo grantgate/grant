@@ -202,6 +202,14 @@ describe('reading releases over HTTP', () => {
         expect(await errors('q=v1%00')).toEqual(['/q'])
         expect(await errors('type=web%00')).toEqual(['/type'])
 
+        const why = async (query: string) => {
+            const { words } = await json(await get(`/projects/shop/releases?${query}`, member))
+
+            return (words as { detail: { id: string }[] }).detail.at(-1)?.id
+        }
+        expect(await why('type=')).toBe('release.filter.type')
+        expect(await why('q=v1%00')).toBe('release.filter.unstorable')
+
         // The answer names each filter to change, as the dashboard calls it.
         const refused = await json(
             await get(`/projects/shop/releases?status=shipped&q=${'a'.repeat(256)}`, member)
@@ -209,6 +217,19 @@ describe('reading releases over HTTP', () => {
         expect(refused.detail).toBe(
             'Change Status (One or more of building, ready, failed, superseded, withdrawn, separated by commas) and Tag (At most 255 characters), then list again.'
         )
+        expect(refused.words).toEqual({
+            title: [{ id: 'filter.heading' }],
+            detail: [
+                { id: 'filter.change' },
+                { id: 'filter.named', params: { filter: 'status' } },
+                {
+                    id: 'release.filter.status',
+                    params: { statuses: ['building', 'ready', 'failed', 'superseded', 'withdrawn'] }
+                },
+                { id: 'filter.named', params: { filter: 'q' } },
+                { id: 'release.filter.search', params: { max: 255 } }
+            ]
+        })
     })
 
     it('lists every problem with a request at once, and searches for what is left of a tag once trimmed', async () => {
@@ -220,6 +241,12 @@ describe('reading releases over HTTP', () => {
         expect(refused.status).toBe(422)
         expect(body.errors.map((error: { pointer: string }) => error.pointer)).toEqual(['/limit', '/status'])
         expect(body.detail).toMatch(/^Change limit \(From 1 to 200\) and Status \(One or more of/)
+        // The page's own refusals keep the words they have.
+        expect(body.words.detail.slice(1, 4)).toMatchObject([
+            { id: 'filter.named', params: { filter: 'limit' } },
+            { id: 'validation.page_limit' },
+            { id: 'filter.named', params: { filter: 'status' } }
+        ])
         // Spaces around a search are no part of it, nor of its length.
         expect((await get(`/projects/shop/releases?q=${'a'.repeat(255)}%20`, member)).status).toBe(200)
     })
@@ -347,6 +374,12 @@ describe('reading releases over HTTP', () => {
         expect((await get(`/releases/${id}`, outsider)).status).toBe(404)
         expect((await get('/releases/nope')).status).toBe(404)
         expect((await get('/projects/nope/releases')).status).toBe(404)
+        for (const [path, words] of [
+            ['/projects/nope/releases', { id: 'not_found.config_project', params: { ref: 'nope' } }],
+            ['/releases/nope', { id: 'not_found.release_actions' }]
+        ] as const) {
+            expect(await json(await get(path))).toMatchObject({ code: 'not_found', words })
+        }
         expect((await get('/projects/shop%00/releases')).status).toBe(404)
         expect((await get('/projects/shop/releases', {})).status).toBe(401)
         expect((await get(`/releases/${id}`, {})).status).toBe(401)

@@ -148,6 +148,10 @@
             "lookup_project": {
                 "title": "ต้องมีสิทธิ์ project.configure",
                 "detail": "การดูรายการที่ Connection เข้าถึงได้ต้องใช้โปรเจกต์ที่คุณตั้งค่าได้ ระบุด้วย ?project="
+            },
+            "create_release": {
+                "title": "ต้องมีสิทธิ์ release.create",
+                "detail": "บทบาทของคุณในองค์กรนี้และในโปรเจกต์ {project} สร้าง Release ไม่ได้ ขอบทบาท Deployer จากผู้ดูแลโปรเจกต์"
             }
         },
         "session_changed": {
@@ -747,6 +751,20 @@
         "wait_minute": {
             "title": "ส่งคำขอถี่เกินไป",
             "detail": "รอหนึ่งนาที แล้วลองอีกครั้ง"
+        },
+        "releases": {
+            "minute": {
+                "title": "สร้าง Release ถี่เกินไป",
+                "detail": "คุณส่ง Release เกิน {max} รายการภายในหนึ่งนาที รอหนึ่งนาทีแล้วลองใหม่"
+            },
+            "minutes": {
+                "title": "สร้าง Release ถี่เกินไป",
+                "detail": "คุณส่ง Release เกิน {max} รายการภายใน {minutes} นาที รอ {minutes} นาทีแล้วลองใหม่"
+            },
+            "seconds": {
+                "title": "สร้าง Release ถี่เกินไป",
+                "detail": "คุณส่ง Release เกิน {max} รายการภายใน {seconds} วินาที รอ {seconds} วินาทีแล้วลองใหม่"
+            }
         }
     },
     "not_found": {
@@ -1038,6 +1056,10 @@
             "lookup_query": {
                 "title": "คำขอไม่ถูกต้อง",
                 "detail": "?q= ยาวได้ไม่เกิน {max} อักขระ"
+            },
+            "release": {
+                "title": "Release ไม่ถูกต้อง",
+                "detail": "แก้ field ใน errors แล้วสร้าง Release อีกครั้ง"
             }
         },
         "page_cursor": {
@@ -1181,6 +1203,11 @@
             },
             "rules_test": {
                 "message": "โปรเจกต์นี้ Archive อยู่ หน้า Release จะไม่เสนอและไม่แนะนำอะไรจนกว่าจะกู้คืน จึงไม่มีอะไรถูกแนะนำที่นี่"
+            },
+            "releases": {
+                "title": "โปรเจกต์ถูก Archive",
+                "detail": "โปรเจกต์ {slug} ถูก Archive จึงไม่รับ Release ใหม่",
+                "hint": "กู้คืนโปรเจกต์ด้วย PATCH /api/v1/projects/{slug} และ '{'\"archived\": false'}' แล้ว{next, select, create {สร้าง Release อีกครั้ง} other {แจ้ง Release อีกครั้ง}}"
             }
         },
         "slug_taken": {
@@ -1212,6 +1239,15 @@
             "tried": {
                 "title": "โปรเจกต์ยังไม่ได้ Publish",
                 "detail": "โปรเจกต์ {project} ยังไม่มีการตั้งค่าที่ Publish แล้ว ใช้ฉบับร่างแทน"
+            },
+            "releases": {
+                "title": "โปรเจกต์ยังไม่ได้ Publish",
+                "detail": "โปรเจกต์ {slug} ยังไม่มีการตั้งค่าที่ Publish แล้ว จึงยังไม่มี Release type",
+                "hint": "Publish การตั้งค่าโปรเจกต์ใน Grant ก่อน แล้ว{next, select, create {สร้าง Release อีกครั้ง} other {แจ้ง Release อีกครั้ง}}"
+            },
+            "actions": {
+                "title": "โปรเจกต์ยังไม่ได้ Publish",
+                "detail": "โปรเจกต์ {slug} ยังไม่มีการตั้งค่าที่ Publish แล้ว จึงยังรันอะไรไม่ได้ Publish ก่อน"
             }
         },
         "name_from_config": {
@@ -2293,6 +2329,10 @@
             "connection": {
                 "title": "คำขอใหญ่เกินไป",
                 "detail": "คำขอเกี่ยวกับ Connection มีขนาดได้ไม่เกิน {max} KB"
+            },
+            "release": {
+                "title": "ข้อมูลที่ส่งใหญ่เกินไป",
+                "detail": "Release ที่ส่งมีขนาดได้ไม่เกิน {kb} KB"
             }
         },
         "not_json": {
@@ -4514,6 +4554,26 @@
             "datetime": {
                 "message": "{label} ต้องเป็นเวลาแบบ RFC 3339 ที่มี Z หรือ offset"
             }
+        },
+        "not_created": {
+            "title": "ยังไม่ได้สร้าง Release"
+        },
+        "filter": {
+            "type": {
+                "detail": "ต้องเป็น id ของ Release type ยาว 1 ถึง 200 อักขระ"
+            },
+            "status": {
+                "detail": "ต้องเป็นค่าใน {statuses} หนึ่งค่าหรือหลายค่า คั่นด้วยจุลภาค"
+            },
+            "search": {
+                "detail": "ยาวได้ไม่เกิน {max} อักขระ"
+            },
+            "unstorable": {
+                "detail": "มี U+0000 หรือ surrogate ครึ่งคู่ ซึ่งไม่มี Tag หรือชนิด ไหนมี"
+            }
+        },
+        "body_too_long": {
+            "message": "ยาวได้ไม่เกิน {max} อักขระ"
         }
     },
     "route": {
@@ -5039,6 +5099,17 @@
             "channels_unread": {
                 "message": "Channel ที่ต่อจาก {read} รายการแรกไม่ได้ถูกอ่าน จึงไม่ได้ตรวจปลายทางของ Channel เหล่านั้น"
             }
+        }
+    },
+    "filter": {
+        "heading": {
+            "title": "ตัวกรองไม่ถูกต้อง"
+        },
+        "change": {
+            "detail": "แก้ตัวกรองแล้วโหลดรายการใหม่"
+        },
+        "named": {
+            "detail": "{filter, select, type {ชนิด:} status {สถานะ:} q {Tag:} limit {limit:} cursor {cursor:} projectId {โปรเจกต์:} actionId {Action:} environmentId {ปลายทาง:} releaseId {Release:} source {จาก:} requester {ใคร:} since {ตั้งแต่:} until {ถึง:} after {after:} other {{filter}:}}"
         }
     }
 }

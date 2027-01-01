@@ -8,6 +8,7 @@ import type { Saying } from './index.ts'
 const titled = ['title', 'detail'] as const
 const hinted = ['title', 'detail', 'hint'] as const
 const title = ['title'] as const
+const detail = ['detail'] as const
 const reason = ['reason'] as const
 const message = ['message'] as const
 const hint = ['hint'] as const
@@ -1799,5 +1800,49 @@ export const SAYINGS = {
     'release.field_invalid.json_depth': { fields: message, params: { label: 'string', depth: 'number' } },
     'release.field_invalid.json_size': { fields: message, params: { label: 'string', kb: 'number' } },
     'release.field_invalid.json_unsafe': { fields: message, params: { label: 'string' } },
-    'release.field_invalid.datetime': { fields: message, params: { label: 'string' } }
+    'release.field_invalid.datetime': { fields: message, params: { label: 'string' } },
+    // A release that a project takes none of now (apps/server/src/releases.ts).
+    'project.archived.releases': { fields: hinted, params: { slug: 'string', next: ['announce', 'create'] } },
+    'project.not_published.releases': {
+        fields: hinted,
+        params: { slug: 'string', next: ['announce', 'create'] }
+    },
+    'release.not_created': { fields: title, params: {} },
+    // A release made by hand that is refused before it is read (apps/server/src/release-by-hand.ts).
+    'request.too_large.release': { fields: titled, params: { kb: 'number' } },
+    'validation.failed.release': { fields: titled, params: {} },
+    'release.body_too_long': { fields: message, params: { max: 'number' } },
+    'rate_limited.releases.minute': { fields: titled, params: { max: 'number' } },
+    'rate_limited.releases.minutes': { fields: titled, params: { max: 'number', minutes: 'number' } },
+    'rate_limited.releases.seconds': { fields: titled, params: { max: 'number', seconds: 'number' } },
+    'auth.forbidden.create_release': { fields: titled, params: { project: 'string' } },
+    // The filters of the list of releases (apps/server/src/release-reads.ts).
+    'filter.heading': { fields: title, params: {} },
+    'filter.change': { fields: detail, params: {} },
+    'filter.named': {
+        fields: detail,
+        params: {
+            filter: [
+                'type',
+                'status',
+                'q',
+                'limit',
+                'cursor',
+                'projectId',
+                'actionId',
+                'environmentId',
+                'releaseId',
+                'source',
+                'requester',
+                'since',
+                'until',
+                'after'
+            ]
+        }
+    },
+    'release.filter.type': { fields: detail, params: {} },
+    'release.filter.status': { fields: detail, params: { statuses: 'list' } },
+    'release.filter.search': { fields: detail, params: { max: 'number' } },
+    'release.filter.unstorable': { fields: detail, params: {} },
+    'project.not_published.actions': { fields: titled, params: { slug: 'string' } }
 } as const satisfies Record<string, Saying>
