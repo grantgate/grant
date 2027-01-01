@@ -1324,5 +1324,17 @@ export const SAYINGS = {
     'auth.unauthenticated.invitation': { fields: titled, params: {} },
     'invitation.unusable': { fields: titled, params: {} },
     'invitation.other_address': { fields: titled, params: { email: 'string' } },
-    'invitation.organization_full': { fields: titled, params: {} }
+    'invitation.organization_full': { fields: titled, params: {} },
+    // What the sign-in routes answer in Grant's words, on the members and passkeys pages
+    'auth.step_up_required.role': { fields: ['detail'], params: { minutes: 'number' } },
+    'auth.passkey_required.role': { fields: ['detail'], params: {} },
+    'auth.passkey_unavailable.role': { fields: ['detail'], params: { why: 'quoted' } },
+    'auth.step_up_required.passkey_change': { fields: ['detail'], params: {} },
+    'auth.passkey_busy': { fields: ['detail'], params: {} },
+    'auth.passkey_no_sign_in': { fields: ['detail'], params: {} },
+    'auth.passkey_sign_in_again': { fields: ['detail'], params: {} },
+    'auth.passkey_of_another_account': { fields: ['detail'], params: {} },
+    'auth.invalid_id': { fields: ['detail'], params: { key: 'string' } },
+    'auth.last_owner.leave': { fields: ['detail'], params: {} },
+    'auth.last_owner.role': { fields: ['detail'], params: {} }
 } as const satisfies Record<string, Saying>

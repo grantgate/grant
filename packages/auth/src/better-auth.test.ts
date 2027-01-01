@@ -7,6 +7,8 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { openPg, openSqlite, type Store } from '@grantgate/db'
+import type { Words } from '@grantgate/words'
+import { untold } from '@grantgate/words/testing'
 import { Client, type Pool } from 'pg'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { clock as fixed, ids as sequential } from '../../db/src/time.fixtures.ts'
@@ -199,6 +201,13 @@ describe.each(databases)('Better Auth on %s', (name, make) => {
         return { b: theirs, memberId, userId: (await sessionOf(theirs))?.user.id as string }
     }
 
+    /** What names a refusal's sentence, whose parameters tell nothing its English does not. */
+    const wordsOf = async (response: Response) => {
+        const { message, words } = (await response.json()) as { message: string; words?: Words }
+        expect(untold({ words, detail: message })).toEqual([])
+
+        return words
+    }
     const codeOf = async (response: Response) => ({
         status: response.status,
         code: ((await response.json()) as { code?: string }).code
@@ -835,7 +844,8 @@ describe.each(databases)('Better Auth on %s', (name, make) => {
         ] as const) {
             const response = await b.fetch(`${APP}/api/auth/${path}`, json(body))
             expect(response.status).toBe(400)
-            expect(((await response.json()) as { code: string }).code).toBe('INVALID_ID')
+            expect(await response.clone().json()).toMatchObject({ code: 'INVALID_ID' })
+            expect(await wordsOf(response)).toMatchObject({ id: 'auth.invalid_id' })
         }
 
         // An email is not an id: it goes through to Better Auth's own lookup.
@@ -1142,7 +1152,8 @@ describe.each(databases)('Better Auth on %s', (name, make) => {
             const refused = await prove(b, theirs.authenticator)
 
             expect(refused.status).toBe(403)
-            expect(await refused.json()).toMatchObject({ code: 'AUTH_PASSKEY_OF_ANOTHER_ACCOUNT' })
+            expect(await refused.clone().json()).toMatchObject({ code: 'AUTH_PASSKEY_OF_ANOTHER_ACCOUNT' })
+            expect(await wordsOf(refused)).toEqual({ id: 'auth.passkey_of_another_account' })
             expect((await sessionOf(b))?.session).toEqual(mine)
             expect(cookieHeader(b).get('cookie')).toContain(cookie?.split('=')[1]?.split(';')[0])
             expect(await rows(theirs.userId)).toEqual(held)
@@ -1313,6 +1324,9 @@ describe.each(databases)('Better Auth on %s', (name, make) => {
             expect(await listed(b)).toEqual([first])
             const refused = `A passkey change that needs a passkey proof was refused for account ${userId}`
             expect(logged).toEqual(Array(4).fill(['info', refused]))
+            expect(await wordsOf(await remove(first?.id))).toEqual({
+                id: 'auth.step_up_required.passkey_change'
+            })
 
             await prove(b, authenticator)
             logged.length = 0
@@ -1348,6 +1362,9 @@ describe.each(databases)('Better Auth on %s', (name, make) => {
             expect(await codeOf(await add(b, response, { createSession: true }))).toEqual({
                 status: 400,
                 code: 'AUTH_PASSKEY_NO_SIGN_IN'
+            })
+            expect(await wordsOf(await add(b, response, { createSession: true }))).toEqual({
+                id: 'auth.passkey_no_sign_in'
             })
             expect(await rows(userId)).toHaveLength(1)
 
@@ -1438,6 +1455,7 @@ describe.each(databases)('Better Auth on %s', (name, make) => {
             const signInAgain = { status: 403, code: 'AUTH_PASSKEY_SIGN_IN_AGAIN' }
             expect(await codeOf(await askToAdd(other))).toEqual(signInAgain)
             expect(await codeOf(await add(other, asked))).toEqual(signInAgain)
+            expect(await wordsOf(await askToAdd(other))).toEqual({ id: 'auth.passkey_sign_in_again' })
             expect(await listed(b)).toEqual([])
             // The session that removed it keeps its own proof, and can add one.
             expect((await add(b, await answered(b))).status).toBe(200)
@@ -1595,6 +1613,7 @@ describe.each(databases)('Better Auth on %s', (name, make) => {
                 status: 409,
                 code: 'auth.session_changed'
             })
+            expect(await wordsOf(await addFor('someone-else'))).toEqual({ id: 'auth.session_changed.change' })
             expect(await listed(b)).toEqual([])
             // Nothing holds the account for it: the person signed in adds one at once.
             expect((await addFor(userId)).status).toBe(200)
@@ -1616,10 +1635,9 @@ describe.each(databases)('Better Auth on %s', (name, make) => {
                 })
 
             await hold(new Date(Date.now() + 60_000))
-            expect(await codeOf(await add(first, response))).toEqual({
-                status: 409,
-                code: 'AUTH_PASSKEY_BUSY'
-            })
+            const busy = await add(first, response)
+            expect(await codeOf(busy.clone())).toEqual({ status: 409, code: 'AUTH_PASSKEY_BUSY' })
+            expect(await wordsOf(busy)).toEqual({ id: 'auth.passkey_busy' })
 
             const { eq } = await import('drizzle-orm')
             await db.delete(schema.auth_verification).where(eq(schema.auth_verification.id, userId))
@@ -1730,6 +1748,10 @@ describe.each(databases)('Better Auth on %s', (name, make) => {
                 expect([role, await codeOf(await give(role))]).toEqual([role, needsProof])
                 expect([role, await codeOf(await invite(role))]).toEqual([role, needsProof])
             }
+            expect(await wordsOf(await give('admin'))).toEqual({
+                id: 'auth.step_up_required.role',
+                params: { minutes: 5 }
+            })
             expect(await held()).toBe('member')
             expect(changedRoles).toEqual([])
             expect(logged).toContainEqual(['info', `A step-up was refused for account ${userId}`])
@@ -1809,6 +1831,11 @@ describe.each(databases)('Better Auth on %s', (name, make) => {
                 status: 403,
                 code: 'auth.passkey_required'
             })
+            const them = await joined(b, organizationId, 'member')
+            const give = { organizationId, memberId: them.memberId, role: 'admin' }
+            expect(await wordsOf(await to(b, 'update-member-role', give))).toEqual({
+                id: 'auth.passkey_required.role'
+            })
             // With no session there is nobody to ask a proof of.
             const change = { organizationId, memberId: organizationId, role: 'admin' }
             expect((await to(browser(), 'update-member-role', change)).status).toBe(401)
@@ -1828,6 +1855,9 @@ describe.each(databases)('Better Auth on %s', (name, make) => {
             expect(await codeOf(await change('admin'))).toEqual({
                 status: 403,
                 code: 'auth.passkey_unavailable'
+            })
+            expect(await wordsOf(await change('admin'))).toMatchObject({
+                id: 'auth.passkey_unavailable.role'
             })
             expect(await auth.memberRole(admin.userId, organizationId)).toBe('member')
         })
@@ -2068,6 +2098,22 @@ describe.each(databases)('Better Auth on %s', (name, make) => {
             (await Promise.all(responses.map(codeOf)))
                 .map(({ status, code }) => (status === 200 ? '200' : `${status} ${code}`))
                 .sort()
+
+        it('names the refusal of the last owner, who may neither leave nor step down', async () => {
+            const b = browser()
+            await signIn(b, person())
+            const organizationId = await newOrganization(b)
+            const userId = (await sessionOf(b))?.user.id
+            const memberId = (await rowsOf(organizationId)).find((member) => member.userId === userId)?.id
+
+            const leaving = await to(b, 'leave', { organizationId })
+            expect(await codeOf(leaving.clone())).toEqual({ status: 400, code: onlyOwner })
+            expect(await wordsOf(leaving)).toEqual({ id: 'auth.last_owner.leave' })
+
+            const stepping = await to(b, 'update-member-role', { organizationId, memberId, role: 'member' })
+            expect(await codeOf(stepping.clone())).toEqual({ status: 400, code: noOwnerLeft })
+            expect(await wordsOf(stepping)).toEqual({ id: 'auth.last_owner.role' })
+        })
 
         it('lets one of two owners who leave at once go, and tells the other why not', async () => {
             const { organizationId, first, second } = await twoOwners()

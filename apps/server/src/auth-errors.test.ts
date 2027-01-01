@@ -386,7 +386,7 @@ describe('what sign-in answers on purpose', () => {
             'an id that is not one',
             () => post('/organization/set-active', '{"organizationId":"nope"}'),
             400,
-            '{"code":"INVALID_ID","message":"`organizationId` is not a valid id. Reload the page and try again."}'
+            '{"code":"INVALID_ID","message":"`organizationId` is not a valid id. Reload the page and try again.","words":{"id":"auth.invalid_id","params":{"key":"organizationId"}}}'
         ],
         [
             'a body that is not JSON',
