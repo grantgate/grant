@@ -29,6 +29,7 @@ const CASES: Case[] = [
     { id: 'TPL-101', source: '{{ }}' },
     { id: 'TPL-102.character', source: '{{ release.tag ! }}', params: { found: '!' } },
     { id: 'TPL-102.name', source: '{{ release. }}', params: { at: ' ' } },
+    { id: 'TPL-102.name_end', source: '{{ release.}}' },
     { id: 'TPL-102.key', source: '{{ release.__proto__ }}', params: { name: '__proto__' } },
     { id: 'TPL-102.index', source: '{{ release.fields[x] }}' },
     { id: 'TPL-102.bracket', source: '{{ release.fields[1 }}' },
@@ -40,6 +41,7 @@ const CASES: Case[] = [
         secrets: true
     },
     { id: 'TPL-103.name', source: '{{ release.tag | 1 }}', params: { at: '1 ' } },
+    { id: 'TPL-103.name_end', source: '{{ release.tag |}}' },
     { id: 'TPL-103.unknown', source: '{{ release.tag | shout }}', params: { name: 'shout', filters } },
     { id: 'TPL-104.filters', source: `{{ release.tag${' | trim'.repeat(6)} }}`, params: { max: 5 } },
     { id: 'TPL-104.argument', source: '{{ release.tag | default(x) }}' },

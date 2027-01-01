@@ -23,6 +23,7 @@ const PROBLEM = {
     status: 500,
     detail: 'Something went wrong on the server. If this request makes a change, it may or may not have been saved, so check before sending it again. If this keeps happening, give your administrator the request id 01900000-0000-7000-8000-00000000000e.',
     code: 'internal',
+    words: { id: 'internal', params: { requestId: REQUEST_ID } },
     requestId: REQUEST_ID
 }
 

@@ -1,8 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 // Reading a JSON body against a schema, with issues as RFC 6901 pointers for `validation.failed` (09 §14).
 
+import { said } from '@grantgate/words'
 import type { Context } from 'hono'
 import type { z } from 'zod'
+
+const NOT_JSON = {
+    pointer: '',
+    code: 'invalid_json',
+    ...said('request.not_json', { message: 'Send a JSON body.' })
+}
 
 export async function readBody<T>(c: Context, schema: z.ZodType<T>) {
     let raw: unknown
@@ -12,7 +19,7 @@ export async function readBody<T>(c: Context, schema: z.ZodType<T>) {
     } catch {
         return {
             ok: false as const,
-            issues: [{ pointer: '', code: 'invalid_json', message: 'Send a JSON body.' }]
+            issues: [NOT_JSON]
         }
     }
 
@@ -46,7 +53,7 @@ export function readJson<T>(text: string, schema: z.ZodType<T>) {
     } catch {
         return {
             ok: false as const,
-            issues: [{ pointer: '', code: 'invalid_json', message: 'Send a JSON body.' }]
+            issues: [NOT_JSON]
         }
     }
 

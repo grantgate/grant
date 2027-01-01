@@ -1284,5 +1284,23 @@ export const SAYINGS = {
     'release.default_unfit.json_size': { fields: message, params: { kb: 'number' } },
     'release.default_unfit.json_unsafe': { fields: message, params: {} },
     'release.default_unfit.datetime': { fields: message, params: {} },
-    'release.field_unknown': { fields: message, params: { field: 'string' } }
+    'release.field_unknown': { fields: message, params: { field: 'string' } },
+    // Refusals that routes of every area share
+    'auth.unauthenticated.continue': { fields: titled, params: {} },
+    'auth.session_changed.change': { fields: titled, params: {} },
+    'auth.organization_changed.session': { fields: hinted, params: {} },
+    'auth.no_organization.removed': { fields: titled, params: {} },
+    'auth.no_organization.none': { fields: titled, params: {} },
+    'auth.no_organization.chosen': { fields: titled, params: {} },
+    'auth.no_organization.several': { fields: titled, params: {} },
+    'auth.forbidden.cross_site': { fields: titled, params: { origin: 'string' } },
+    internal: { fields: titled, params: { requestId: 'string' } },
+    'request.not_json': { fields: message, params: {} },
+    'validation.failed.page': { fields: titled, params: { max: 'number' } },
+    'validation.page_cursor': { fields: message, params: {} },
+    'validation.page_limit': { fields: message, params: { max: 'number' } },
+    'not_found.organization': { fields: titled, params: {} },
+    // A template that stops where a name belongs
+    'TPL-102.name_end': { fields: message, params: {} },
+    'TPL-103.name_end': { fields: message, params: {} }
 } as const satisfies Record<string, Saying>

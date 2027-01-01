@@ -3,6 +3,7 @@
 // quote a query and its bound values, so none of them is returned or logged: only errorFields is.
 
 import { type IdGenerator, uuidv7Generator } from '@grantgate/core'
+import { said } from '@grantgate/words'
 import type { Context, ErrorHandler } from 'hono'
 import { HTTPException } from 'hono/http-exception'
 import { routePath } from 'hono/route'
@@ -69,8 +70,11 @@ function internal(c: Context, requestId: string) {
         {
             status: 500,
             code: 'internal',
-            title: 'Could not complete the request',
-            detail: `Something went wrong on the server. If this request makes a change, it may or may not have been saved, so check before sending it again. If this keeps happening, give your administrator the request id ${requestId}.`,
+            ...said('internal', {
+                params: { requestId },
+                title: 'Could not complete the request',
+                detail: `Something went wrong on the server. If this request makes a change, it may or may not have been saved, so check before sending it again. If this keeps happening, give your administrator the request id ${requestId}.`
+            }),
             requestId
         },
         { 'x-request-id': requestId, 'cache-control': 'no-store' }

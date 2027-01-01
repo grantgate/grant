@@ -200,14 +200,15 @@ class InterpolationParser {
         const from = this.pos
 
         if (!IDENT_START.test(this.peek() ?? '')) {
-            const at = this.source.slice(from, this.inner()) || 'end'
-            const message = `Invalid ${what}: expected a name at \`${at}\``
-            const [code, id] =
-                what === 'filter'
-                    ? (['TPL-103', 'TPL-103.name'] as const)
-                    : (['TPL-102', 'TPL-102.name'] as const)
+            const at = this.source.slice(from, this.inner())
+            const message = `Invalid ${what}: expected a name at \`${at || 'end'}\``
+            const code = what === 'filter' ? 'TPL-103' : 'TPL-102'
 
-            this.fail(code, said(id, { params: { at }, message }))
+            // `end` is no text of the template's: where nothing is left, it has words of its own.
+            this.fail(
+                code,
+                at ? said(`${code}.name`, { params: { at }, message }) : said(`${code}.name_end`, { message })
+            )
         }
 
         while (IDENT_PART.test(this.peek() ?? '')) {
