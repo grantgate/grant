@@ -327,19 +327,19 @@ const CATALOGS: Record<Locale, Catalog> = {
             'release.ready': 'Release พร้อมแล้ว',
             'release.failed': 'Release ล้มเหลว',
             'run.awaiting_approval': 'รออนุมัติ',
-            'run.started': 'เริ่มทำงานแล้ว',
-            'run.finished': 'ทำงานเสร็จแล้ว',
-            'environment.frozen': 'Environment ถูกระงับชั่วคราว'
+            'run.started': 'Run เริ่มแล้ว',
+            'run.finished': 'Run จบแล้ว',
+            'environment.frozen': 'Environment อยู่ในช่วง Freeze'
         },
         status: {
             created: 'สร้างแล้ว',
             awaiting_approval: 'รออนุมัติ',
-            blocked: 'ถูกระงับ',
+            blocked: 'ถูกบล็อก',
             rejected: 'ถูกปฏิเสธ',
             expired: 'หมดอายุ',
             queued: 'อยู่ในคิว',
             cancelled: 'ยกเลิกแล้ว',
-            dispatch_failed: 'ล้มเหลว',
+            dispatch_failed: 'ส่งไม่สำเร็จ',
             running: 'กำลังทำงาน',
             succeeded: 'สำเร็จ',
             failed: 'ล้มเหลว',
@@ -351,27 +351,27 @@ const CATALOGS: Record<Locale, Catalog> = {
             approval_expired: 'ได้รับอนุมัติไม่ครบภายในเวลาที่กำหนด จึงยังไม่ได้รันอะไร สั่งรันอีกครั้งเพื่อขออนุมัติใหม่',
             config_changed: 'การตั้งค่าโปรเจกต์เปลี่ยนระหว่างรออนุมัติ จึงยังไม่ได้รันอะไร สั่งรันอีกครั้งเพื่อขออนุมัติใหม่',
             release_changed: 'Release ถูกบิลด์ใหม่ระหว่างรออนุมัติ จึงยังไม่ได้รันอะไร สั่งรันกับบิลด์ใหม่',
-            release_failed: 'Release ล้มเหลวระหว่างรออนุมัติ จึงยังไม่ได้รันอะไร สั่งรันอีกครั้งเมื่อ release พร้อมแล้ว'
+            release_failed: 'Release ล้มเหลวระหว่างรออนุมัติ จึงยังไม่ได้รันอะไร สั่งรันอีกครั้งเมื่อ Release พร้อมแล้ว'
         },
         decisions: { approved: 'อนุมัติ', rejected: 'ปฏิเสธ' },
         decide: { approve: 'อนุมัติ', reject: 'ปฏิเสธ', cancel: 'ยกเลิก Run' },
         unknownPerson: 'ไม่ทราบชื่อผู้ใช้',
         more: (count) => `… และอีก ${count} รายการ`,
-        moreActions: 'การทำงานอื่น',
+        moreActions: 'Action อื่น',
         moreFacts: 'เพิ่มเติม',
         seeAll: 'ดูทั้งหมดใน Grant',
         details: 'รายละเอียด',
         openInGrant: 'เปิดใน Grant',
         releaseNotes: 'Release notes',
         buildLog: 'Build log',
-        runLog: 'Run log',
-        commits: (count) => `${count} commit`,
+        runLog: 'Log ของ Run',
+        commits: (count) => `${count} Commit`,
         defaults: {
             approvalNeeded: 'รออนุมัติ',
-            howToApprove: 'อนุมัติหรือปฏิเสธด้วยเซสชันที่ลงชื่อเข้าใช้ การปฏิเสธต้องใส่ความเห็น',
+            howToApprove: 'อนุมัติหรือปฏิเสธด้วยเซสชันที่เข้าสู่ระบบแล้ว การปฏิเสธต้องใส่ความเห็น',
             earlierBuild: 'เป็นของบิลด์ก่อนหน้า มีการเริ่มบิลด์ใหม่กว่าแล้ว',
             of: 'จาก',
-            isFrozen: 'ถูกระงับชั่วคราว',
+            isFrozen: 'อยู่ในช่วง Freeze',
             commit: 'Commit',
             recommended: 'แนะนำ',
             authors: 'ผู้เขียน',
@@ -385,9 +385,9 @@ const CATALOGS: Record<Locale, Catalog> = {
             duration: 'ระยะเวลา',
             next: 'ขั้นต่อไป',
             until: 'จนถึง',
-            nothingPublished: 'ไม่มีสิ่งใดถูกเผยแพร่ จึงไม่มีอะไรให้ deploy',
-            outcomeReplaces: 'ผลลัพธ์จะแทนที่ card นี้',
-            deploysPaused: 'การ deploy ไปยัง environment นี้หยุดไว้จนถึงเวลานั้น'
+            nothingPublished: 'ไม่มีสิ่งใดถูก Publish จึงไม่มีอะไรให้ deploy',
+            outcomeReplaces: 'ผลลัพธ์จะแทนที่การ์ดนี้',
+            deploysPaused: 'การ deploy ไปยัง Environment นี้หยุดไว้จนถึงเวลานั้น'
         }
     }
 }

@@ -47,7 +47,7 @@ describe('run card timing', () => {
         const timing = { startedAt: start, finishedAt: new Date(start.getTime() + 252_000) }
         expect(finishedRunCardTiming(timing, 'th')).toEqual({
             run: { durationSeconds: 252n },
-            result: { duration: '4นาที 12วิ' }
+            result: { duration: '4 นาที 12 วิ' }
         })
     })
 })

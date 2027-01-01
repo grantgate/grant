@@ -46,7 +46,7 @@
         "elements": [
           {
             "type": "mrkdwn",
-            "text": "ผลลัพธ์จะแทนที่ card นี้"
+            "text": "ผลลัพธ์จะแทนที่การ์ดนี้"
           }
         ]
       },
@@ -58,7 +58,7 @@
             "type": "button",
             "text": {
               "type": "plain_text",
-              "text": "Run log",
+              "text": "Log ของ Run",
               "emoji": false
             },
             "action_id": "grant:link:0",

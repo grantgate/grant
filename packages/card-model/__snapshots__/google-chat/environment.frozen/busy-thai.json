@@ -1,12 +1,12 @@
 {
   "message": {
-    "fallbackText": "Production ถูกระงับชั่วคราว · Acme Web",
+    "fallbackText": "Production อยู่ในช่วง Freeze · Acme Web",
     "cardsV2": [
       {
         "cardId": "grant-7859d16e",
         "card": {
           "header": {
-            "title": "Production ถูกระงับชั่วคราว",
+            "title": "Production อยู่ในช่วง Freeze",
             "subtitle": "Acme Web"
           },
           "sections": [
@@ -28,7 +28,7 @@
                 },
                 {
                   "textParagraph": {
-                    "text": "<font color=\"#5f6368\">การ deploy ไปยัง environment นี้หยุดไว้จนถึงเวลานั้น</font>"
+                    "text": "<font color=\"#5f6368\">การ deploy ไปยัง Environment นี้หยุดไว้จนถึงเวลานั้น</font>"
                   }
                 },
                 {

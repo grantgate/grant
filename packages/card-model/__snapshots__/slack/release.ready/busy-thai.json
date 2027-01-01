@@ -40,7 +40,7 @@
         "type": "section",
         "text": {
           "type": "mrkdwn",
-          "text": "*ผู้เขียน*\n• ผู้พัฒนา 1\n• ผู้พัฒนา 2 · 1 commit\n• ผู้พัฒนา 3 · 2 commit\n• ผู้พัฒนา 4 · 3 commit\n• ผู้พัฒนา 5 · 4 commit\n• ผู้พัฒนา 6 · 5 commit\n• ผู้พัฒนา 7 · 6 commit\n• ผู้พัฒนา 8 · 7 commit\n• ผู้พัฒนา 9 · 8 commit\n• ผู้พัฒนา 10 · 9 commit\n… และอีก 20 รายการ"
+          "text": "*ผู้เขียน*\n• ผู้พัฒนา 1\n• ผู้พัฒนา 2 · 1 Commit\n• ผู้พัฒนา 3 · 2 Commit\n• ผู้พัฒนา 4 · 3 Commit\n• ผู้พัฒนา 5 · 4 Commit\n• ผู้พัฒนา 6 · 5 Commit\n• ผู้พัฒนา 7 · 6 Commit\n• ผู้พัฒนา 8 · 7 Commit\n• ผู้พัฒนา 9 · 8 Commit\n• ผู้พัฒนา 10 · 9 Commit\n… และอีก 20 รายการ"
         }
       },
       {
@@ -115,7 +115,7 @@
             "type": "button",
             "text": {
               "type": "plain_text",
-              "text": "การทำงานอื่น",
+              "text": "Action อื่น",
               "emoji": false
             },
             "action_id": "grant:link:4",

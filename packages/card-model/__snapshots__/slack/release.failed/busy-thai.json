@@ -32,7 +32,7 @@
         "type": "section",
         "text": {
           "type": "mrkdwn",
-          "text": "ไม่มีสิ่งใดถูกเผยแพร่ จึงไม่มีอะไรให้ deploy"
+          "text": "ไม่มีสิ่งใดถูก Publish จึงไม่มีอะไรให้ deploy"
         }
       },
       {

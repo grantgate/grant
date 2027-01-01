@@ -38,14 +38,14 @@
                 },
                 {
                   "textParagraph": {
-                    "text": "<font color=\"#5f6368\">ผลลัพธ์จะแทนที่ card นี้</font>"
+                    "text": "<font color=\"#5f6368\">ผลลัพธ์จะแทนที่การ์ดนี้</font>"
                   }
                 },
                 {
                   "buttonList": {
                     "buttons": [
                       {
-                        "text": "Run log",
+                        "text": "Log ของ Run",
                         "type": "OUTLINED",
                         "onClick": {
                           "openLink": {
