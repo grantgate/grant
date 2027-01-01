@@ -553,6 +553,15 @@ export const SAYINGS = {
     'secret.invalid.body': { fields: message, params: {} },
     'auth.step_up_required.secret': { fields: titled, params: { minutes: 'number' } },
     'auth.passkey_required.secret': { fields: titled, params: { minutes: 'number' } },
+    // The address a webhook channel posts to, which a project keeps as a value of its own.
+    'auth.forbidden.channel_address': { fields: titled, params: {} },
+    'auth.step_up_required.address': { fields: titled, params: { minutes: 'number' } },
+    'auth.passkey_required.address': { fields: titled, params: { minutes: 'number' } },
+    'secret.name_reserved': { fields: titled, params: { name: 'string' } },
+    'secret.invalid_address': { fields: ['title', 'message'], params: {} },
+    'secret.in_use_by_channel': { fields: titled, params: { name: 'string' } },
+    'connection.changed.secret_address': { fields: hinted, params: {} },
+    'google_chat.webhook_from': { fields: hint, params: {} },
     'auth.forbidden.secrets': { fields: titled, params: {} },
     'not_found.secret_project': { fields: titled, params: {} },
     'connection.project_secrets': { fields: hinted, params: { projects: 'number', values: 'number' } },
@@ -1494,6 +1503,7 @@ export const SAYINGS = {
     'connection.in_use.again': { fields: hinted, params: {} },
     'auth.passkey_unavailable.limits': { fields: titled, params: { minutes: 'number', why: 'quoted' } },
     'auth.passkey_unavailable.secret': { fields: titled, params: { minutes: 'number', why: 'quoted' } },
+    'auth.passkey_unavailable.address': { fields: titled, params: { minutes: 'number', why: 'quoted' } },
     // What is wrong with a connection's settings and secrets, one field each
     'validation.connection.use_kinds': { fields: message, params: { kinds: 'list' } },
     'validation.connection.no_setup': { fields: message, params: {} },

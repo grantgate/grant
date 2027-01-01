@@ -15,7 +15,7 @@ import { ChatClient } from './client.ts'
 import { clientEmailOf, type GoogleChatConfig, parseConfig } from './config.ts'
 import { parseChatEvent } from './events.ts'
 import { audienceCheck, inTurn, led, MAX_TARGETS, spacesCheck, targetsOf, withChannels } from './health.ts'
-import { googleChatNotifier, isWebhookUrl } from './notifier.ts'
+import { googleChatNotifier, isWebhookUrl, WEBHOOK_FROM } from './notifier.ts'
 import { verifyChatRequest } from './verify.ts'
 
 export {
@@ -129,7 +129,7 @@ export const googleChat: ConnectorModule = {
             supportsDm: true,
             supportsEphemeral: true,
             buttonEncoding: 'payload',
-            webhookSecret: { isAddress: isWebhookUrl }
+            webhookSecret: { isAddress: isWebhookUrl, ...WEBHOOK_FROM }
         }
     },
     // 11 §5.2 and §20.10: the settings buttons and replies need and the audience Chat must send, the service

@@ -31,7 +31,12 @@ describe("the refusals of a project's secrets", () => {
         ['no value', refusals.noValue],
         ['an archived project', (c) => refusals.archived(c, project)],
         ['a value changed', refusals.changed],
-        ['a connection changed', refusals.connectionChanged],
+        ['a connection changed', (c) => refusals.connectionChanged(c, false)],
+        ['a chat connection changed', (c) => refusals.connectionChanged(c, true)],
+        ['a value an action reads', (c) => refusals.actionReads(c, 'API_TOKEN')],
+        ['a value a channel posts to', (c) => refusals.channelPostsThere(c, 'ROOM_HOOK')],
+        ['a name the connection keeps', (c) => refusals.nameReserved(c, 'SERVICE_ACCOUNT_KEY')],
+        ['a text that is no address', (c) => refusals.notAnAddress(c, { hint: 'Copy it.' })],
         ['a wrong request', (c) => refusals.invalid(c, [])],
         [
             'anything else that refuses there, such as a cross-site request or a failure',

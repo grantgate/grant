@@ -182,7 +182,7 @@ describe("a project's secrets over HTTP", () => {
     }
 
     /** An action on production that reads PROD_TOKEN, and one on staging that reads STAGING_TOKEN. */
-    const documentWith = (actions?: object[]) => {
+    const documentWith = (actions?: object[], channels: object[] = []) => {
         const action = (id: string, environment: string, secret: string) => ({
             id,
             label: id,
@@ -212,7 +212,8 @@ describe("a project's secrets over HTTP", () => {
             actions: actions ?? [
                 action('deploy', 'production', 'PROD_TOKEN'),
                 action('preview', 'staging', 'STAGING_TOKEN')
-            ]
+            ],
+            channels
         }
     }
 
@@ -234,8 +235,8 @@ describe("a project's secrets over HTTP", () => {
     }
 
     /** Publishes the draft given, or one it opens now. */
-    const publish = async (opened?: Awaited<ReturnType<typeof draft>>) => {
-        const { config } = parseConfig(documentWith())
+    const publish = async (opened?: Awaited<ReturnType<typeof draft>>, document: object = documentWith()) => {
+        const { config } = parseConfig(document)
 
         if (!config) throw new Error('expected a valid document')
 
@@ -323,6 +324,7 @@ describe("a project's secrets over HTTP", () => {
                 {
                     id: api,
                     name: 'api',
+                    keeps: 'value',
                     address: 'https://api.example.com',
                     rowVersion: 1,
                     secrets: [],
@@ -347,8 +349,8 @@ describe("a project's secrets over HTTP", () => {
                 places: { connectionId: string; name: string; change: string }[]
             }
 
-            // Only a connection that takes a secret of any name, and sends it to its address.
-            expect(connections.map((each) => each.name)).toEqual(['api', 'cdn'])
+            // Each takes a secret of any name: one it sends to its address, or one that is where it posts.
+            expect(connections.map((each) => each.name)).toEqual(['api', 'cdn', 'chat'])
             expect(places.every((place) => place.connectionId === api)).toBe(true)
             expect(places.some((place) => place.connectionId === cdn)).toBe(false)
 
@@ -853,7 +855,17 @@ describe("a project's secrets over HTTP", () => {
             connection: { ...http.connection, fields }
         })
 
-        expect(await code(await put(owner, 'API_TOKEN', {}, chat))).toEqual(unsupported)
+        // A chat connector whose channels read no address keeps nothing for a project.
+        const google = CONNECTORS.get('google_chat')
+
+        if (!google?.notifier) throw new Error('expected the Google Chat connector')
+
+        const { webhookSecret: _, ...silent } = google.notifier
+        const deaf = new Map(CONNECTORS).set('google_chat', { ...google, notifier: silent })
+
+        expect(
+            await code(await request(owner, 'PUT', at('API_TOKEN', chat), body, build({ registry: deaf })))
+        ).toEqual(unsupported)
 
         for (const registry of [nowhere, new Map()]) {
             const on = build({ registry })
@@ -1127,5 +1139,324 @@ describe("a project's secrets over HTTP", () => {
         }
 
         expect(logged.text()).not.toContain(MARK)
+    })
+
+    describe('the address of a webhook channel', () => {
+        const HOOK = `https://chat.googleapis.com/v1/spaces/AAAA/messages?key=k&token=${MARK}`
+        let chat: string
+
+        const channel = (target = 'ROOM_HOOK') => ({
+            id: 'releases',
+            kind: 'google_chat',
+            mode: 'webhook',
+            connection: chat,
+            target
+        })
+        const hook = (who: Who, name = 'ROOM_HOOK', body: object = {}) =>
+            put(who, name, { value: HOOK, ...body }, chat)
+        const remove = (who: Who, value: Value, name = 'ROOM_HOOK') =>
+            request(
+                who,
+                'DELETE',
+                `${at(name, chat)}?id=${value.id}&version=${value.version}&fingerprint=${value.fingerprint}`
+            )
+        const set = async () => {
+            const response = await hook(owner)
+
+            expect(response.status).toBe(200)
+
+            return (await response.json()) as Value
+        }
+        const listing = async (who: Who) => {
+            const text = await (await list(who)).text()
+
+            expect(text).not.toContain(MARK)
+
+            return JSON.parse(text) as {
+                items: Record<string, unknown>[]
+                connections: { id: string; keeps: string; address: string | null }[]
+                places: { connectionId: string; name: string; change: string }[]
+            }
+        }
+        const changeOf = async (who: Who, name = 'ROOM_HOOK') =>
+            (await listing(who)).places.find((place) => place.connectionId === chat && place.name === name)
+                ?.change
+
+        beforeEach(async () => {
+            chat = await connect('chat', 'google_chat')
+        })
+
+        it('is set by a project admin or above, and by no builder, whatever is protected', async () => {
+            const builder = await holding('builder')
+            const admin = await holding('project_admin')
+
+            const refusal = await (await hook(builder)).json()
+
+            expect(refusal).toMatchObject({
+                status: 403,
+                code: 'auth.forbidden',
+                words: { id: 'auth.forbidden.channel_address' }
+            })
+            expect((refusal as { detail: string }).detail).toContain('only a project admin of this project')
+            expect(await names()).toEqual([])
+
+            // Nothing is protected yet: a sign-in of any age will do.
+            ;(people.get(admin.id) as Person).signedInAt = stale()
+            const first = await hook(admin)
+
+            expect(first.status).toBe(200)
+
+            const value = (await first.json()) as Value
+
+            expect(await code(await remove(builder, value))).toEqual([403, 'auth.forbidden'])
+            expect(
+                (await hook(person('admin'), 'ROOM_HOOK', { value: `${HOOK}2`, replaces: sawOf(value) }))
+                    .status
+            ).toBe(200)
+            expect(events.map((event) => [event.type, event.name])).toEqual([
+                ['secret.written', 'ROOM_HOOK'],
+                ['secret.written', 'ROOM_HOOK']
+            ])
+            expect(JSON.stringify(events)).not.toContain(MARK)
+            expect(logged.text()).not.toContain(MARK)
+        })
+
+        it('asks the passkey while any environment is protected, whether a channel reads the name or not', async () => {
+            await publish()
+
+            const admin = await holding('project_admin')
+            const record = people.get(admin.id) as Person
+
+            record.signedInAt = stale()
+            expect(await (await hook(admin)).json()).toMatchObject({
+                code: 'auth.step_up_required',
+                words: { id: 'auth.step_up_required.address', params: { minutes: 5 } }
+            })
+            record.lacks = 'passkey'
+            expect(await (await hook(admin)).json()).toMatchObject({
+                code: 'auth.passkey_required',
+                words: { id: 'auth.passkey_required.address' }
+            })
+            record.lacks = { unavailable: 'no address is configured' }
+            expect(await (await hook(admin)).json()).toMatchObject({
+                code: 'auth.passkey_unavailable',
+                words: { id: 'auth.passkey_unavailable.address' }
+            })
+            expect(await names()).toEqual([])
+
+            record.signedInAt = undefined
+            const value = (await (await hook(admin)).json()) as Value
+
+            record.signedInAt = stale()
+            record.lacks = undefined
+            expect(await code(await remove(admin, value))).toEqual([403, 'auth.step_up_required'])
+        })
+
+        it('is guarded by what an open draft protects, and by a document that cannot be read', async () => {
+            const admin = await holding('project_admin')
+            ;(people.get(admin.id) as Person).signedInAt = stale()
+
+            await draft(documentWith([], [channel()]))
+            expect(await code(await hook(admin))).toEqual([403, 'auth.step_up_required'])
+
+            await store.createProject({ id: ids.next(), orgId: org, slug: 'other', name: 'Other', now })
+            const other = (await store.findProject(org, 'other'))?.id as string
+            const opened = await store.openDraft({
+                id: ids.next(),
+                orgId: org,
+                projectId: other,
+                document: { actions: 'not a list' },
+                baseRevisionId: null,
+                schemaVersion: SCHEMA_VERSION,
+                authorId: owner.id,
+                now
+            })
+            const record = people.get(owner.id) as Person
+
+            expect(opened.created).toBe(true)
+            record.signedInAt = stale()
+
+            const unsaid = await request(owner, 'PUT', `/projects/other/secrets/${chat}/ROOM_HOOK`, {
+                value: HOOK,
+                connectionRowVersion: 1,
+                replaces: null
+            })
+
+            expect(await code(unsaid)).toEqual([403, 'auth.step_up_required'])
+        })
+
+        it('must be such an address: the refusal says what to copy from where, and nothing of the text', async () => {
+            for (const value of [
+                `https://example.com/${MARK}`,
+                `${HOOK} and more`,
+                `https://chat.googleapis.com/v1/spaces/AAAA/messages?token=${MARK}`
+            ]) {
+                const response = await hook(owner, 'ROOM_HOOK', { value })
+                const text = await response.text()
+
+                expect(response.status).toBe(422)
+                expect(JSON.parse(text)).toMatchObject({
+                    code: 'secret.invalid_address',
+                    hint: expect.stringContaining('Apps & integrations > Webhooks'),
+                    words: {
+                        message: [{ id: 'secret.invalid_address' }],
+                        hint: [{ id: 'google_chat.webhook_from' }]
+                    }
+                })
+                expect(text).not.toContain(MARK)
+            }
+
+            expect(await names()).toEqual([])
+            expect(events).toEqual([])
+            expect(logged.text()).not.toContain(MARK)
+            // The spaces around it are left off where it is posted to.
+            expect((await hook(owner, 'ROOM_HOOK', { value: `  ${HOOK}\n` })).status).toBe(200)
+        })
+
+        it('is kept under no name the connector declares for a secret of its own', async () => {
+            const response = await hook(owner, 'SERVICE_ACCOUNT_KEY')
+
+            expect(await response.json()).toMatchObject({
+                status: 422,
+                code: 'secret.name_reserved',
+                words: { id: 'secret.name_reserved', params: { name: 'SERVICE_ACCOUNT_KEY' } }
+            })
+            expect(await names()).toEqual([])
+        })
+
+        it('is set through no connection the project may not use, and for no archived project', async () => {
+            await limit([ids.next()], false, chat)
+            expect(await code(await hook(owner, 'ROOM_HOOK', { connectionRowVersion: 2 }))).toEqual([
+                403,
+                'secret.connection_not_allowed'
+            ])
+
+            await store.setProjectArchived(org, project, true, now)
+            expect(await code(await hook(owner, 'ROOM_HOOK', { connectionRowVersion: 2 }))).toEqual([
+                409,
+                'project.archived'
+            ])
+            expect(await names()).toEqual([])
+        })
+
+        it('says the connection changed without speaking of an address it does not show', async () => {
+            expect(await (await hook(owner, 'ROOM_HOOK', { connectionRowVersion: 7 })).json()).toMatchObject({
+                status: 409,
+                code: 'connection.changed',
+                words: { id: 'connection.changed.secret_address' }
+            })
+        })
+
+        it('is listed with the channels that post to it, and tells a builder they cannot change it', async () => {
+            await publish(
+                undefined,
+                documentWith(
+                    [],
+                    [channel(), channel('SERVICE_ACCOUNT_KEY')].map((each, at) => ({
+                        ...each,
+                        id: `room-${at}`
+                    }))
+                )
+            )
+            await set()
+
+            const builder = await holding('builder')
+            const admin = await holding('project_admin')
+            const seen = await listing(builder)
+
+            expect(seen.connections.find((each) => each.id === chat)).toMatchObject({
+                keeps: 'address',
+                address: null,
+                allowed: true
+            })
+            // Only names a value can be kept under.
+            expect(seen.places.filter((place) => place.connectionId === chat)).toEqual([
+                { connectionId: chat, name: 'ROOM_HOOK', change: 'protected' }
+            ])
+            expect(seen.items).toEqual([
+                expect.objectContaining({
+                    connectionId: chat,
+                    name: 'ROOM_HOOK',
+                    updatedByName: 'owner',
+                    updatedByEmail: null
+                })
+            ])
+            expect(await changeOf(admin)).toBe('allowed')
+            ;(people.get(admin.id) as Person).signedInAt = stale()
+            expect(await changeOf(admin)).toBe('step_up')
+        })
+
+        it('tells a builder they cannot change it where nothing is protected either', async () => {
+            const admin = await holding('project_admin')
+            ;(people.get(admin.id) as Person).signedInAt = stale()
+            await set()
+
+            expect(await changeOf(await holding('builder'))).toBe('protected')
+            expect(await changeOf(admin)).toBe('allowed')
+        })
+
+        it('is apart from a value of the same name that an action reads', async () => {
+            await publish(undefined, documentWith(undefined, [channel('STAGING_TOKEN')]))
+
+            const builder = await holding('builder')
+
+            expect((await put(builder, 'STAGING_TOKEN')).status).toBe(200)
+            expect(await code(await hook(builder, 'STAGING_TOKEN'))).toEqual([403, 'auth.forbidden'])
+
+            const { places } = await listing(builder)
+
+            expect(
+                places.filter((place) => place.name === 'STAGING_TOKEN').map((place) => place.change)
+            ).toEqual(expect.arrayContaining(['allowed', 'protected']))
+        })
+
+        it('is kept while a published channel posts to it and the connection keeps none of its name', async () => {
+            await publish(undefined, documentWith([], [channel()]))
+
+            const value = await set()
+
+            expect(await (await remove(owner, value)).json()).toMatchObject({
+                status: 409,
+                code: 'secret.in_use',
+                words: { id: 'secret.in_use_by_channel', params: { name: 'ROOM_HOOK' } }
+            })
+
+            await publish(undefined, documentWith([]))
+            expect((await remove(owner, value)).status).toBe(204)
+            expect(events.at(-1)).toMatchObject({ type: 'secret.deleted', connectionId: chat })
+        })
+
+        it('is deleted where the connection keeps that name itself, which its channels then use', async () => {
+            const given = await request(owner, 'PATCH', `/connections/${chat}`, {
+                rowVersion: 1,
+                secrets: { ROOM_HOOK: HOOK }
+            })
+
+            expect(given.status).toBe(200)
+            await publish(undefined, documentWith([], [channel()]))
+
+            const value = (await (
+                await hook(owner, 'ROOM_HOOK', { connectionRowVersion: 2 })
+            ).json()) as Value
+
+            expect((await remove(owner, value)).status).toBe(204)
+        })
+
+        it('is kept through a change of the connection’s settings, and goes with the connection', async () => {
+            await set()
+
+            const changed = await request(owner, 'PATCH', `/connections/${chat}`, {
+                rowVersion: 1,
+                config: { clientEmail: 'bot@acme.iam.gserviceaccount.com' }
+            })
+
+            expect(changed.status).toBe(200)
+            expect(await names()).toEqual(['ROOM_HOOK'])
+
+            events = []
+            expect((await request(owner, 'DELETE', `/connections/${chat}`)).status).toBe(204)
+            expect(await names()).toEqual([])
+            expect(events).toMatchObject([{ type: 'secret.deleted', name: 'ROOM_HOOK' }])
+        })
     })
 })

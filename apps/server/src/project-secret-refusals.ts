@@ -3,7 +3,7 @@
 // repeats anything the caller sent.
 
 import type { ProjectRow } from '@grantgate/db'
-import { said } from '@grantgate/words'
+import { said, type Words } from '@grantgate/words'
 import type { Context } from 'hono'
 import { MAX_SECRET_BYTES } from './connections.ts'
 import { problem } from './problem.ts'
@@ -73,6 +73,57 @@ export const archived = (c: Context, project: ProjectRow) =>
         })
     })
 
+export const actionReads = (c: Context, name: string) =>
+    problem(c, {
+        status: 409,
+        code: 'secret.in_use',
+        ...said('secret.in_use', {
+            params: { name },
+            title: 'Secret in use',
+            detail: `The published configuration reads ${name} through this connection, and the connection keeps none of that name, so runs would fail. Publish without it, or give the connection that secret, then delete this value.`
+        })
+    })
+
+export const channelPostsThere = (c: Context, name: string) =>
+    problem(c, {
+        status: 409,
+        code: 'secret.in_use',
+        ...said('secret.in_use_by_channel', {
+            params: { name },
+            title: 'Secret in use',
+            detail: `A published channel posts to the address under ${name} through this connection, and the connection keeps none of that name, so its cards would not be sent. Publish without that channel, or give the connection that secret, then delete this value.`
+        })
+    })
+
+/** The name has passed the rule for names and is one the connector declares, so it may be said. */
+export const nameReserved = (c: Context, name: string) =>
+    problem(c, {
+        status: 422,
+        code: 'secret.name_reserved',
+        ...said('secret.name_reserved', {
+            params: { name },
+            title: 'Name the connection keeps for itself',
+            detail: `${name} is a secret of the connection itself, so a project keeps no value of it. Give the channel another name for its address.`
+        })
+    })
+
+/** Says what to copy from where, in the connector's words, and nothing of the text that was sent. */
+export function notAnAddress(c: Context, from: { hint: string; words?: Words }) {
+    const text = said('secret.invalid_address', {
+        title: 'Not a webhook address',
+        message: 'This is not an address the channel can post to, so nothing was saved.'
+    })
+
+    return problem(c, {
+        status: 422,
+        code: 'secret.invalid_address',
+        title: text.title,
+        detail: text.message,
+        hint: from.hint,
+        words: { message: [text.words], hint: [from.words ?? { english: from.hint }] }
+    })
+}
+
 export const changed = (c: Context) =>
     problem(c, {
         status: 409,
@@ -84,15 +135,22 @@ export const changed = (c: Context) =>
         })
     })
 
-export const connectionChanged = (c: Context) =>
+/** `posted`: what is kept for the connection is itself the address, and the connection shows none. */
+export const connectionChanged = (c: Context, posted: boolean) =>
     problem(c, {
         status: 409,
         code: 'connection.changed',
-        ...said('connection.changed.secret', {
-            title: 'The connection changed',
-            detail: 'The connection changed after you read it, and its address may be another now, so nothing was saved.',
-            hint: 'Check the address of the connection, then save again.'
-        })
+        ...(posted
+            ? said('connection.changed.secret_address', {
+                  title: 'The connection changed',
+                  detail: 'The connection changed after you read it, so nothing was saved.',
+                  hint: 'Read the secrets again, then save again.'
+              })
+            : said('connection.changed.secret', {
+                  title: 'The connection changed',
+                  detail: 'The connection changed after you read it, and its address may be another now, so nothing was saved.',
+                  hint: 'Check the address of the connection, then save again.'
+              }))
     })
 
 /** What is said of a part of a request that is wrong: never anything that was sent. */

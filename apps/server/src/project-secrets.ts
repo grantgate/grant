@@ -3,11 +3,13 @@
 // sealed; nothing here returns, logs or records one. What is refused is told without anything of the
 // request's body. Who may write is asked twice (project admins and builders, and the organization's owners
 // and admins), and a name that may reach a protected environment takes a project admin, confirmed with a
-// passkey.
+// passkey. A value that is where a webhook channel posts always takes a project admin, and the passkey while
+// any environment of the project is protected.
 
 import { isFresh, permissionsOfProjectRoles } from '@grantgate/auth'
 import { connectionRefusal } from '@grantgate/config-model'
-import { type Clock, type IdGenerator, secretReads, secretUse } from '@grantgate/core'
+import type { ConnectorManifest } from '@grantgate/connector-sdk'
+import { type Clock, type IdGenerator, secretReads } from '@grantgate/core'
 import {
     type ConfigStore,
     type ConnectionRow,
@@ -27,7 +29,7 @@ import { accountName } from './account-name.ts'
 import { describe } from './api-docs.ts'
 import { readBody } from './body.ts'
 import { type ClientIp, callerOf } from './client-ip.ts'
-import { keepsProjectSecrets } from './connection-form.ts'
+import { keepsProjectAddresses, keepsProjectSecrets, projectKeepsAddress } from './connection-form.ts'
 import { SECRET_NAME, secretValue } from './connections.ts'
 import { CONNECTORS, type ConnectorRegistry } from './connectors.ts'
 import {
@@ -41,14 +43,18 @@ import {
 import { problem } from './problem.ts'
 import type { ProjectSecretEvent } from './project-secret-event.ts'
 import {
+    actionReads,
     archived,
     BODY_LIMIT,
     badName,
     changed,
+    channelPostsThere,
     connectionChanged,
     invalid,
+    nameReserved,
     noConnection,
     noProject,
+    notAnAddress,
     noValue,
     tooLarge,
     WRONG
@@ -83,7 +89,7 @@ const seen = z.strictObject({ id: z.uuid(), version, fingerprint })
 const putBody = z.strictObject({
     value: secretValue,
     connectionRowVersion: version.describe(
-        'The `rowVersion` of the connection as you saw it: the value is sent to the address it showed.'
+        'The `rowVersion` of the connection as you saw it: nothing is saved where it changed since.'
     ),
     replaces: seen
         .nullable()
@@ -96,11 +102,24 @@ const isCurrent = (saw: z.infer<typeof seen> | null, kept: ProjectSecretMeta | u
     saw?.version === kept?.version &&
     saw?.fingerprint === kept?.fingerprint
 
+/**
+ * What a value kept for a connection of this connector is: an `address` that webhook channels post to, or a
+ * `value` that actions send to the connection's address. Undefined where a project keeps none. A connector
+ * of both kinds is held to the rules of an address, which are the stricter.
+ */
+function keptAs(manifest: ConnectorManifest | undefined): 'address' | 'value' | undefined {
+    if (!manifest) return undefined
+    if (keepsProjectAddresses(manifest)) return 'address'
+
+    return keepsProjectSecrets(manifest) ? 'value' : undefined
+}
+
 interface Target {
     access: OrgAccess
     project: ProjectRow
     connection: ConnectionRow
     name: string
+    manifest: ConnectorManifest | undefined
     /** The value the project keeps now, if any. */
     existing: ProjectSecretMeta | undefined
     /** Whether the caller may see the addresses of the accounts named to them. */
@@ -205,37 +224,44 @@ export function projectSecretRoutes(options: ProjectSecretOptions): Hono {
             return refused(noConnection(c))
         }
 
-        const documents = await readingDocuments(access.orgId, project.id)
+        const manifest = registry.get(connection.kind)
+        const address = keptAs(manifest) === 'address'
+        const reads = secretReads(await readingDocuments(access.orgId, project.id))
+        // An address needs no channel that reads it yet: one published later posts to what is kept by then.
+        const guarded = address ? reads.anyProtected : reads.of(connection.id, name).protected
 
-        if (secretUse(documents, connection.id, name).protected) {
-            if (!admin) {
-                const text = said('auth.forbidden.secret_protected', {
-                    title: 'Needs a project admin',
-                    detail: 'An action that can reach a protected environment reads this name, or the configuration does not tell. A run still waiting counts too: it keeps the configuration it was started with, until it is sent or ends. Ask a project admin of this project, or an owner or admin of the organization, to change it.'
-                })
+        if (address && !admin) {
+            const text = said('auth.forbidden.channel_address', {
+                title: 'Needs a project admin',
+                detail: 'A value kept for a chat connection is where a webhook channel posts, so only a project admin of this project, or an owner or admin of the organization, can set or delete it. Ask one of them.'
+            })
 
-                return refused(forbidden(c, 'secret.write', text.detail, text.words))
-            }
+            return refused(forbidden(c, 'secret.write', text.detail, text.words))
+        }
 
-            if (!isFresh(access.session, clock.now())) {
-                const what = 'Changing a secret that reaches a protected environment'
-                const refusal = await stepUpRefusal(
-                    auth,
-                    access.session.user.id,
-                    what,
-                    'send it again',
-                    true,
-                    'secret'
-                )
+        if (guarded && !admin) {
+            const text = said('auth.forbidden.secret_protected', {
+                title: 'Needs a project admin',
+                detail: 'An action that can reach a protected environment reads this name, or the configuration does not tell. A run still waiting counts too: it keeps the configuration it was started with, until it is sent or ends. Ask a project admin of this project, or an owner or admin of the organization, to change it.'
+            })
 
-                return refused(problem(c, wordedStepUp(refusal, 'secret')))
-            }
+            return refused(forbidden(c, 'secret.write', text.detail, text.words))
+        }
+
+        if (guarded && !isFresh(access.session, clock.now())) {
+            const of = address ? 'address' : 'secret'
+            const what = address
+                ? 'Changing where a channel posts while an environment is protected'
+                : 'Changing a secret that reaches a protected environment'
+            const refusal = await stepUpRefusal(auth, access.session.user.id, what, 'send it again', true, of)
+
+            return refused(problem(c, wordedStepUp(refusal, of)))
         }
 
         const kept = await store.listProjectSecrets({ orgId: access.orgId }, project.id)
         const existing = kept.find((value) => value.connectionId === connection.id && value.name === name)
 
-        return { ok: true, value: { access, project, connection, name, existing, addresses } }
+        return { ok: true, value: { access, project, connection, name, manifest, existing, addresses } }
     }
 
     /** What may be shown of values: never one of them. */
@@ -264,14 +290,21 @@ export function projectSecretRoutes(options: ProjectSecretOptions): Hono {
         access: OrgAccess,
         projectId: string,
         admin: boolean,
-        connections: readonly { id: string }[],
+        connections: readonly { id: string; kind: string; keeps: 'address' | 'value' }[],
         kept: readonly ProjectSecretMeta[]
     ) {
         const reads = secretReads(await readingDocuments(access.orgId, projectId))
-        const offered = new Set(connections.map((connection) => connection.id))
-        const read = reads.places.filter(
-            (place) => offered.has(place.connectionId) && SECRET_NAME.test(place.name)
-        )
+        const offered = new Map(connections.map((connection) => [connection.id, connection]))
+        const addresses = new Set(connections.flatMap((each) => (each.keeps === 'address' ? [each.id] : [])))
+        const read = [
+            ...reads.places.filter(({ connectionId }) => offered.get(connectionId)?.keeps === 'value'),
+            ...reads.channelPlaces.filter(({ connectionId, name }) => {
+                const connection = offered.get(connectionId)
+                const manifest = connection && registry.get(connection.kind)
+
+                return !!manifest && projectKeepsAddress(manifest, name)
+            })
+        ].filter((place) => SECRET_NAME.test(place.name))
         const all = new Map(
             [...kept, ...read].map(({ connectionId, name }) => [
                 `${connectionId} ${name}`,
@@ -281,9 +314,15 @@ export function projectSecretRoutes(options: ProjectSecretOptions): Hono {
         const fresh = isFresh(access.session, clock.now())
 
         return [...all.values()].map((place) => {
-            const guarded = reads.of(place.connectionId, place.name).protected
-            const change: 'allowed' | 'step_up' | 'protected' =
-                !guarded || (admin && fresh) ? 'allowed' : admin ? 'step_up' : 'protected'
+            const address = addresses.has(place.connectionId)
+            const guarded = address ? reads.anyProtected : reads.of(place.connectionId, place.name).protected
+            // Who may never change it is told so, whether or not it is guarded now.
+            const never = !admin && (address || guarded)
+            const change: 'allowed' | 'step_up' | 'protected' = never
+                ? 'protected'
+                : guarded && !fresh
+                  ? 'step_up'
+                  : 'allowed'
 
             return { ...place, change }
         })
@@ -319,23 +358,32 @@ export function projectSecretRoutes(options: ProjectSecretOptions): Hono {
 
         const { access, project, admin, addresses } = writer.value
         const kept = await store.listProjectSecrets({ orgId: access.orgId }, project.id)
-        const connections = (await store.listConnections({ orgId: access.orgId })).flatMap((connection) => {
+        const offered = (await store.listConnections({ orgId: access.orgId })).flatMap((connection) => {
             const manifest = registry.get(connection.kind)
-            if (!manifest || !keepsProjectSecrets(manifest)) return []
+            const keeps = keptAs(manifest)
+            if (!keeps) return []
             // One the project may not use is offered only for what is kept of it, to be seen and deleted.
             const allowed = !connectionRefusal(connection, project.id, 'not_judged')
             if (!allowed && !kept.some((value) => value.connectionId === connection.id)) return []
-            const to = manifest.connection?.fields.find((field) => field.sendsSecrets?.includes('*'))
+            // What is kept for a chat is the address itself: the connection has none to show.
+            const to =
+                keeps === 'value'
+                    ? manifest?.connection?.fields.find((field) => field.sendsSecrets?.includes('*'))
+                    : undefined
             const address = connection.config[to?.key ?? '']
 
             return [
                 {
-                    id: connection.id,
-                    name: connection.name,
-                    address: typeof address === 'string' ? address : null,
-                    rowVersion: connection.rowVersion,
-                    secrets: connection.secrets.map((each) => each.name),
-                    allowed
+                    kind: connection.kind,
+                    view: {
+                        id: connection.id,
+                        name: connection.name,
+                        keeps,
+                        address: typeof address === 'string' ? address : null,
+                        rowVersion: connection.rowVersion,
+                        secrets: connection.secrets.map((each) => each.name),
+                        allowed
+                    }
                 }
             ]
         })
@@ -343,8 +391,14 @@ export function projectSecretRoutes(options: ProjectSecretOptions): Hono {
         c.header('cache-control', 'no-store')
         return c.json({
             items: await views(kept, addresses),
-            connections,
-            places: await places(access, project.id, admin, connections, kept)
+            connections: offered.map((each) => each.view),
+            places: await places(
+                access,
+                project.id,
+                admin,
+                offered.map(({ kind, view }) => ({ id: view.id, kind, keeps: view.keeps })),
+                kept
+            )
         } satisfies z.infer<typeof api.secrets>)
     })
 
@@ -381,21 +435,28 @@ export function projectSecretRoutes(options: ProjectSecretOptions): Hono {
         }
 
         const target = found.value
-        const { access, project, connection, name, existing } = target
+        const { access, project, connection, name, manifest, existing } = target
         const { value, replaces, connectionRowVersion } = body.value
         const orgId = access.orgId
 
-        const manifest = registry.get(connection.kind)
+        const keeps = keptAs(manifest)
 
-        if (!manifest || !keepsProjectSecrets(manifest)) {
+        if (!manifest || !keeps) {
             return problem(c, {
                 status: 422,
                 code: 'secret.connection_unsupported',
                 ...said('secret.connection_unsupported', {
                     title: 'No secrets for this connection',
-                    detail: 'A project keeps no value for this connection. Choose an HTTP request connection.'
+                    detail: 'A project keeps no value for this connection. Choose an HTTP request connection, or a chat connection that posts to webhooks.'
                 })
             })
+        }
+
+        const webhook = keeps === 'address' ? manifest.notifier?.webhookSecret : undefined
+
+        // A value under a name the connector declares would stand in for the connection's own secret.
+        if (webhook && !projectKeepsAddress(manifest, name)) {
+            return nameReserved(c, name)
         }
 
         // Deleting stays allowed: what is kept from before is sent nowhere, and can be taken away.
@@ -410,8 +471,12 @@ export function projectSecretRoutes(options: ProjectSecretOptions): Hono {
             })
         }
 
+        if (webhook && !webhook.isAddress(value)) {
+            return notAnAddress(c, webhook)
+        }
+
         if (connectionRowVersion !== connection.rowVersion) {
-            return connectionChanged(c)
+            return connectionChanged(c, !!webhook)
         }
 
         if (!isCurrent(replaces, existing)) {
@@ -433,7 +498,7 @@ export function projectSecretRoutes(options: ProjectSecretOptions): Hono {
             const read = await store.readProjectSecret({ orgId }, place)
 
             if (read?.connectionRowVersion !== connection.rowVersion) {
-                return connectionChanged(c)
+                return connectionChanged(c, !!webhook)
             }
 
             const kept = read.secret
@@ -491,7 +556,9 @@ export function projectSecretRoutes(options: ProjectSecretOptions): Hono {
         if (result === 'stale') {
             const current = await store.getConnection({ orgId }, connection.id)
 
-            return current?.rowVersion === connection.rowVersion ? changed(c) : connectionChanged(c)
+            return current?.rowVersion === connection.rowVersion
+                ? changed(c)
+                : connectionChanged(c, !!webhook)
         }
 
         tell(c, 'secret.written', target, item)
@@ -523,7 +590,7 @@ export function projectSecretRoutes(options: ProjectSecretOptions): Hono {
         }
 
         const target = found.value
-        const { access, project, connection, name, existing } = target
+        const { access, project, connection, name, manifest, existing } = target
         const query = z
             .object({ id: z.uuid(), version: z.string().regex(/^[1-9]\d{0,9}$/), fingerprint })
             .safeParse(c.req.query())
@@ -555,18 +622,15 @@ export function projectSecretRoutes(options: ProjectSecretOptions): Hono {
         if (
             published &&
             !connectionRefusal(connection, project.id, 'not_judged') &&
-            !connection.secrets.some((secret) => secret.name === name) &&
-            secretUse([published.document], connection.id, name).read
+            !connection.secrets.some((secret) => secret.name === name)
         ) {
-            return problem(c, {
-                status: 409,
-                code: 'secret.in_use',
-                ...said('secret.in_use', {
-                    params: { name },
-                    title: 'Secret in use',
-                    detail: `The published configuration reads ${name} through this connection, and the connection keeps none of that name, so runs would fail. Publish without it, or give the connection that secret, then delete this value.`
-                })
-            })
+            const reads = secretReads([published.document])
+
+            if (keptAs(manifest) === 'address') {
+                if (reads.channelOf(connection.id, name).read) return channelPostsThere(c, name)
+            } else if (reads.of(connection.id, name).read) {
+                return actionReads(c, name)
+            }
         }
 
         // What the caller saw, under the name judged: the store deletes exactly that or nothing.
