@@ -94,7 +94,7 @@
             "type": "button",
             "text": {
               "type": "plain_text",
-              "text": "การทำงานอื่น",
+              "text": "Action อื่น",
               "emoji": false
             },
             "action_id": "grant:link:4",
@@ -110,7 +110,7 @@
             "type": "button",
             "text": {
               "type": "plain_text",
-              "text": "Run log",
+              "text": "Log ของ Run",
               "emoji": false
             },
             "action_id": "grant:link:5",

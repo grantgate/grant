@@ -90,7 +90,7 @@ export interface ReleaseFacts {
 
 const MINUTE = 60_000
 /** How long the sample run took: 3 minutes 12 seconds, as `core` words it. */
-const DURATION = { seconds: 192n, en: '3m 12s', th: '3นาที 12วิ' }
+const DURATION = { seconds: 192n, en: '3m 12s', th: '3 นาที 12 วิ' }
 
 export const sampleLocale = (channel: Item | undefined): Locale => (channel?.locale === 'th' ? 'th' : 'en')
 

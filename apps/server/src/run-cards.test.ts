@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-import { howToApprove, renderGoogleChat } from '@grantgate/card-model'
+import { howToApprove, renderGoogleChat, strings } from '@grantgate/card-model'
 import { ConnectorError, type Notifier, type NotifierManifest } from '@grantgate/connector-sdk'
 import {
     channelCardJobKey,
@@ -1173,6 +1173,40 @@ describe('a card that says it already', () => {
         await show(runId)
 
         expect(sent.map(({ op }) => op)).toEqual(['post'])
+    })
+
+    // A card of a Thai channel posted before the catalog took the dashboard's words.
+    it('takes the new words of its language once, and is not edited again for them', async () => {
+        await publish({
+            project: { defaultChannel: 'releases' },
+            channels: [
+                { id: 'releases', kind: 'google_chat', connection, target: 'spaces/AAA', locale: 'th' }
+            ]
+        })
+        const { defaults } = strings('th')
+        const now = defaults.outcomeReplaces
+        const runId = await approved()
+        started(runId)
+
+        defaults.outcomeReplaces = 'ผลลัพธ์จะแทนที่ card นี้'
+        try {
+            await show(runId)
+        } finally {
+            defaults.outcomeReplaces = now
+        }
+        expect(sent.at(-1)?.card).toContain('ผลลัพธ์จะแทนที่ card นี้')
+        sent = []
+        // As a tick of a checklist does: the run has changed, and nothing else of its card.
+        const ticked = () => exec('UPDATE run SET version = version + 1 WHERE id = ?', runId)
+
+        ticked()
+        await show(runId)
+        expect(sent.map(({ op }) => op)).toEqual(['update'])
+        expect(sent.at(-1)?.card).toContain(now)
+
+        ticked()
+        await show(runId)
+        expect(sent).toHaveLength(1)
     })
 
     // A warning was hashed before it had words: the same hash, so an upgrade edits no card.

@@ -22,15 +22,21 @@ const card = (
  * The line the approval card had on how to answer it, before it had buttons. A saved copy of that card may
  * still hold it: it is left off every card drawn, where the buttons stand in its place.
  */
-export const howToApprove = (locale: Locale) =>
-    `${strings(locale).defaults.howToApprove}: POST /api/v1/runs/{{ run.id }}/approve · …/reject`
+export const howToApprove = (locale: Locale) => approving(strings(locale).defaults.howToApprove)
+
+const approving = (how: string) => `${how}: POST /api/v1/runs/{{ run.id }}/approve · …/reject`
+
+/** What the Thai line was before the catalog took the dashboard's words: a saved copy may hold it. */
+const EARLIER_THAI_HOW = 'อนุมัติหรือปฏิเสธด้วยเซสชันที่ลงชื่อเข้าใช้ การปฏิเสธต้องใส่ความเห็น'
 
 /**
  * Whether a block is that line, in either language: a card written in one is also posted to channels of the
- * other, and stays written once a channel's language is changed.
+ * other, and stays written once a channel's language is changed, or the words of the language are.
  */
 export const isHowToApprove = (block: { type?: unknown; text?: unknown }) =>
-    block.type === 'context' && locales().some((locale) => block.text === howToApprove(locale))
+    block.type === 'context' &&
+    (block.text === approving(EARLIER_THAI_HOW) ||
+        locales().some((locale) => block.text === howToApprove(locale)))
 
 export function defaultCards(locale: Locale): Record<CardEvent, CardTemplate> {
     const { events, defaults: t } = strings(locale)

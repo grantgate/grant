@@ -14,10 +14,11 @@ function elapsedSeconds({ startedAt, finishedAt }: Pick<RunDetail, 'startedAt' |
     return (BigInt(finish) - BigInt(start)) / 1_000n
 }
 
+/** `gap` is what stands between a number and its unit, as the dashboard writes each language. */
 const UNITS = {
-    en: { hour: 'h', minute: 'm', second: 's' },
-    th: { hour: 'ชม.', minute: 'นาที', second: 'วิ' }
-} satisfies Record<Locale, Record<'hour' | 'minute' | 'second', string>>
+    en: { gap: '', hour: 'h', minute: 'm', second: 's' },
+    th: { gap: ' ', hour: 'ชม.', minute: 'นาที', second: 'วิ' }
+} satisfies Record<Locale, Record<'gap' | 'hour' | 'minute' | 'second', string>>
 
 function formatElapsed(durationSeconds: bigint, locale: Locale): string {
     const units = UNITS[locale]
@@ -26,9 +27,9 @@ function formatElapsed(durationSeconds: bigint, locale: Locale): string {
     const seconds = durationSeconds % 60n
 
     return [
-        ...(hours > 0n ? [`${hours}${units.hour}`] : []),
-        ...(hours > 0n || minutes > 0n ? [`${minutes}${units.minute}`] : []),
-        `${seconds}${units.second}`
+        ...(hours > 0n ? [`${hours}${units.gap}${units.hour}`] : []),
+        ...(hours > 0n || minutes > 0n ? [`${minutes}${units.gap}${units.minute}`] : []),
+        `${seconds}${units.gap}${units.second}`
     ].join(' ')
 }
 

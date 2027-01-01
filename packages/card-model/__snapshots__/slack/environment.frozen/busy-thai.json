@@ -1,12 +1,12 @@
 {
   "message": {
-    "text": "Production ถูกระงับชั่วคราว · Acme Web",
+    "text": "Production อยู่ในช่วง Freeze · Acme Web",
     "blocks": [
       {
         "type": "header",
         "text": {
           "type": "plain_text",
-          "text": "Production ถูกระงับชั่วคราว",
+          "text": "Production อยู่ในช่วง Freeze",
           "emoji": false
         }
       },
@@ -37,7 +37,7 @@
         "elements": [
           {
             "type": "mrkdwn",
-            "text": "การ deploy ไปยัง environment นี้หยุดไว้จนถึงเวลานั้น"
+            "text": "การ deploy ไปยัง Environment นี้หยุดไว้จนถึงเวลานั้น"
           }
         ]
       },

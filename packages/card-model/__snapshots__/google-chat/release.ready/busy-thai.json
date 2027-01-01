@@ -40,7 +40,7 @@
               "widgets": [
                 {
                   "textParagraph": {
-                    "text": "ผู้พัฒนา 1<br>ผู้พัฒนา 2 · 1 commit<br>ผู้พัฒนา 3 · 2 commit<br>ผู้พัฒนา 4 · 3 commit<br>ผู้พัฒนา 5 · 4 commit<br>ผู้พัฒนา 6 · 5 commit<br>ผู้พัฒนา 7 · 6 commit<br>ผู้พัฒนา 8 · 7 commit<br>ผู้พัฒนา 9 · 8 commit<br>ผู้พัฒนา 10 · 9 commit<br>… และอีก 20 รายการ"
+                    "text": "ผู้พัฒนา 1<br>ผู้พัฒนา 2 · 1 Commit<br>ผู้พัฒนา 3 · 2 Commit<br>ผู้พัฒนา 4 · 3 Commit<br>ผู้พัฒนา 5 · 4 Commit<br>ผู้พัฒนา 6 · 5 Commit<br>ผู้พัฒนา 7 · 6 Commit<br>ผู้พัฒนา 8 · 7 Commit<br>ผู้พัฒนา 9 · 8 Commit<br>ผู้พัฒนา 10 · 9 Commit<br>… และอีก 20 รายการ"
                   }
                 }
               ]
@@ -203,7 +203,7 @@
                         }
                       },
                       {
-                        "text": "การทำงานอื่น",
+                        "text": "Action อื่น",
                         "type": "OUTLINED",
                         "onClick": {
                           "openLink": {
