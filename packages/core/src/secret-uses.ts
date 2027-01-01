@@ -131,6 +131,11 @@ export function secretReads(documents: readonly unknown[]) {
     }
 
     return {
+        /**
+         * Whether any environment is protected in any of the documents, or one of them cannot tell: what
+         * guards every address a webhook channel may post to, whether one reads it yet or not.
+         */
+        anyProtected: unreadable || anyProtected,
         /** Where an action names both the connection and the name it reads. */
         places: [...places.values()],
         /** Where a webhook channel names both the connection and the name of its address. */

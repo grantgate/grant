@@ -152,6 +152,10 @@
             "create_release": {
                 "title": "ต้องมีสิทธิ์ release.create",
                 "detail": "บทบาทของคุณในองค์กรนี้และในโปรเจกต์ {project} สร้าง Release ไม่ได้ ขอบทบาท Deployer จากผู้ดูแลโปรเจกต์"
+            },
+            "channel_address": {
+                "title": "ต้องเป็นผู้ดูแลโปรเจกต์",
+                "detail": "ค่าที่เก็บให้ Connection ของแชตคือปลายทางที่ Webhook Channel โพสต์ไป จึงมีเพียงผู้ดูแลโปรเจกต์นี้ หรือเจ้าของหรือผู้ดูแลองค์กรที่ตั้งหรือลบได้ ให้ขอคนใดคนหนึ่งในนี้ทำให้"
             }
         },
         "session_changed": {
@@ -214,6 +218,10 @@
             "older_release": {
                 "title": "ยืนยันด้วย Passkey",
                 "detail": "การตั้ง Secret ของเส้นทางรับ Release แบบเก่าต้องยืนยันด้วย Passkey ภายใน {minutes} นาทีล่าสุด ยืนยันด้วย Passkey แล้วบันทึกอีกครั้ง"
+            },
+            "address": {
+                "title": "ยืนยันด้วย Passkey",
+                "detail": "การเปลี่ยนปลายทางที่ Channel โพสต์ไปขณะที่มี Environment แบบ Protected ต้องยืนยันด้วย Passkey ภายใน {minutes} นาทีล่าสุด ยืนยันแล้วส่งอีกครั้ง"
             }
         },
         "passkey_required": {
@@ -251,6 +259,10 @@
             "older_release": {
                 "title": "เพิ่ม Passkey ก่อน",
                 "detail": "การตั้ง Secret ของเส้นทางรับ Release แบบเก่าต้องยืนยันด้วย Passkey ภายใน {minutes} นาทีล่าสุด แต่คุณยังไม่มี Passkey เพิ่มที่หน้า Passkeys ของแดชบอร์ด (/account/passkeys) ยืนยันด้วย Passkey นั้น แล้วบันทึกอีกครั้ง"
+            },
+            "address": {
+                "title": "เพิ่ม Passkey ก่อน",
+                "detail": "การเปลี่ยนปลายทางที่ Channel โพสต์ไปขณะที่มี Environment แบบ Protected ต้องยืนยันด้วย Passkey ภายใน {minutes} นาทีล่าสุด แต่คุณยังไม่มี Passkey เพิ่มได้ที่หน้า Passkeys (/account/passkeys) จากนั้นยืนยันแล้วส่งอีกครั้ง"
             }
         },
         "organization_changed": {
@@ -295,6 +307,10 @@
             "secret": {
                 "title": "ใช้ Passkey ไม่ได้",
                 "detail": "การเปลี่ยน Secret ที่ไปถึง Environment แบบ Protected ต้องยืนยันด้วย Passkey ภายใน {minutes} นาทีล่าสุด และเซิร์ฟเวอร์นี้รับ Passkey ไม่ได้: {why} ให้ผู้ดูแลระบบ Grant แก้"
+            },
+            "address": {
+                "title": "ใช้ Passkey ไม่ได้",
+                "detail": "การเปลี่ยนปลายทางที่ Channel โพสต์ไปขณะที่มี Environment แบบ Protected ต้องยืนยันด้วย Passkey ภายใน {minutes} นาทีล่าสุด และเซิร์ฟเวอร์นี้รับ Passkey ไม่ได้: {why} ให้ผู้ดูแลระบบ Grant แก้"
             }
         },
         "unauthenticated": {
@@ -2631,6 +2647,11 @@
                 "title": "ถูกเปลี่ยนหลังจากที่คุณเปิดดู",
                 "detail": "มีคนเปลี่ยน Connection นี้หลังจากที่คุณเปิด จึงยังไม่บันทึกอะไร",
                 "hint": "เปิดใหม่แล้วแก้อีกครั้ง"
+            },
+            "secret_address": {
+                "title": "Connection ถูกเปลี่ยนแล้ว",
+                "detail": "Connection ถูกเปลี่ยนหลังจากที่คุณอ่าน จึงยังไม่ได้บันทึก",
+                "hint": "อ่านรายการ Secret ใหม่ แล้วบันทึกอีกครั้ง"
             }
         },
         "name_taken": {
@@ -2705,7 +2726,7 @@
         },
         "connection_unsupported": {
             "title": "Connection นี้ไม่รับ Secret",
-            "detail": "โปรเจกต์เก็บค่าสำหรับ Connection นี้ไม่ได้ เลือก Connection ชนิด HTTP request"
+            "detail": "โปรเจกต์ไม่เก็บค่าให้ Connection นี้ ให้เลือก Connection แบบ HTTP request หรือ Connection ของแชตที่โพสต์ผ่าน Webhook"
         },
         "limit": {
             "title": "Secret มากเกินไป",
@@ -2714,6 +2735,18 @@
         "in_use": {
             "title": "Secret ยังใช้อยู่",
             "detail": "การตั้งค่าที่ Publish อยู่อ่าน {name} ผ่าน Connection นี้ และ Connection ไม่ได้เก็บชื่อนี้ Run จะล้มเหลว ให้ Publish โดยไม่ใช้ชื่อนี้ หรือใส่ Secret นี้ที่ Connection ก่อน แล้วจึงลบ"
+        },
+        "name_reserved": {
+            "title": "Connection ใช้ชื่อนี้เอง",
+            "detail": "{name} เป็น Secret ของ Connection เอง โปรเจกต์จึงเก็บค่าของชื่อนี้ไม่ได้ ให้ตั้งชื่ออื่นให้ปลายทางของ Channel"
+        },
+        "invalid_address": {
+            "title": "ไม่ใช่ปลายทางของ Webhook",
+            "message": "ค่านี้ไม่ใช่ปลายทางที่ Channel โพสต์ไปได้ จึงยังไม่ได้บันทึก"
+        },
+        "in_use_by_channel": {
+            "title": "Secret ถูกใช้อยู่",
+            "detail": "Channel ที่ Publish แล้วโพสต์ไปยังปลายทางใน {name} ผ่าน Connection นี้ และ Connection ไม่มีค่าของชื่อนี้ การ์ดจึงจะส่งไม่ได้ ให้ Publish โดยไม่มี Channel นั้น หรือเพิ่ม Secret นี้ให้ Connection ก่อน แล้วจึงลบค่านี้"
         }
     },
     "CFG-100": {
@@ -5256,6 +5289,9 @@
             "channels_unread": {
                 "message": "Channel ที่ต่อจาก {read} รายการแรกไม่ได้ถูกอ่าน จึงไม่ได้ตรวจปลายทางของ Channel เหล่านั้น"
             }
+        },
+        "webhook_from": {
+            "hint": "คัดลอก URL ของ Webhook จาก Apps & integrations > Webhooks ของ Space โดย URL ขึ้นต้นด้วย https://chat.googleapis.com/v1/spaces/"
         }
     },
     "filter": {

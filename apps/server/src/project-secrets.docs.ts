@@ -28,8 +28,20 @@ export const secret = z.strictObject({
 const connection = z.strictObject({
     id: z.string(),
     name: z.string(),
-    address: z.string().nullable().describe('Where its secrets are sent.'),
-    rowVersion: z.int().describe('Send it back with a value: the value goes to the address shown here.'),
+    keeps: z
+        .enum(['value', 'address'])
+        .describe(
+            'What a value kept for it is. `value`: actions send it to the address of the connection. `address`: it is itself where webhook channels post, so it takes a project admin, or an owner or admin of the organization, whatever is protected.'
+        ),
+    address: z
+        .string()
+        .nullable()
+        .describe('Where its secrets are sent; null where what is kept is the address itself.'),
+    rowVersion: z
+        .int()
+        .describe(
+            'Send it back with a value: nothing is saved where the connection changed since, so `address`, where there is one, is still the one you saw.'
+        ),
     secrets: z.array(z.string()).describe('The names the connection keeps a secret of itself.'),
     allowed: z
         .boolean()
@@ -44,7 +56,7 @@ const place = z.strictObject({
     change: z
         .enum(['allowed', 'step_up', 'protected'])
         .describe(
-            'Whether you may set or delete the value here: `step_up` after a passkey confirmation; `protected` not at all, as it takes a project admin.'
+            'Whether you may set or delete the value here: `step_up` after a passkey confirmation; `protected` not at all, as it takes a project admin: a name that reaches a protected environment, and every address of a webhook channel.'
         )
 })
 
@@ -53,7 +65,9 @@ export const secrets = z.strictObject({
     connections: z.array(connection),
     places: z
         .array(place)
-        .describe('Each connection and name that a value is kept of, or that an action reads.')
+        .describe(
+            'Each connection and name that a value is kept of, that an action reads, or that a webhook channel posts to.'
+        )
 })
 
 const WRITE_REFUSALS = [
@@ -76,21 +90,27 @@ export const list: RouteDoc = {
 export const set: RouteDoc = {
     id: 'setProjectSecret',
     summary:
-        'Set or replace a value a project keeps for one connection. It is sent only to that connection’s address and cannot be read again. A name that an action can read on the way to a protected environment takes a project admin and a passkey confirmation from the last 5 minutes.',
+        'Set or replace a value a project keeps for one connection. It cannot be read again. For a connection that sends it (`keeps: value`) it goes only to that connection’s address, and a name that an action can read on the way to a protected environment takes a project admin and a passkey confirmation from the last 5 minutes. For a chat connection (`keeps: address`) it is where the webhook channels of that name post: it must be such an address, always takes a project admin, and takes the confirmation while any environment of the project is protected.',
     caller: 'member',
     answers: { 200: secret },
     errors: {
         403: [...WRITE_REFUSALS, 'secret.connection_not_allowed'],
         404: ['not_found'],
         409: ['connection.changed', 'project.archived', 'secret.changed'],
-        422: ['secret.connection_unsupported', 'secret.limit', 'validation.failed']
+        422: [
+            'secret.connection_unsupported',
+            'secret.invalid_address',
+            'secret.limit',
+            'secret.name_reserved',
+            'validation.failed'
+        ]
     }
 }
 
 export const remove: RouteDoc = {
     id: 'deleteProjectSecret',
     summary:
-        'Delete a value a project keeps, as you saw it. Refused while the published configuration reads it and the connection keeps no secret of the name. Protected names are guarded as when they are set.',
+        'Delete a value a project keeps, as you saw it. Refused while the published configuration reads it, by an action or as the address of a webhook channel, and the connection keeps no secret of the name. It is guarded as when it is set.',
     caller: 'member',
     query: [
         { name: 'id', description: 'The id of the value you saw.', required: true },

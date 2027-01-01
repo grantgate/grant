@@ -293,12 +293,18 @@ export const keepsProjectSecrets = (manifest: ConnectorManifest) =>
     )
 
 /**
- * Whether a project may keep its own value of `name` as the address its webhook channels post to: the
- * connector says its channels read one, and declares no secret of its own under that name, which a project's
- * value would stand in for (a key signed with, say).
+ * Whether what a project keeps for this connector's connections is where to post to: the connector says its
+ * webhook channels read their address under a name of their own choosing.
+ */
+export const keepsProjectAddresses = (manifest: ConnectorManifest) =>
+    Boolean(manifest.notifier?.webhookSecret && manifest.connection?.otherSecrets)
+
+/**
+ * Whether a project may keep its own value of `name` as such an address: the connector declares no secret of
+ * its own under that name, which a project's value would stand in for (a key signed with, say).
  */
 export const projectKeepsAddress = (manifest: ConnectorManifest, name: string) =>
-    Boolean(manifest.notifier?.webhookSecret && manifest.connection?.otherSecrets) &&
+    keepsProjectAddresses(manifest) &&
     VAR_NAME.test(name) &&
     !manifest.connection?.secrets.some((secret) => secret.name === name)
 

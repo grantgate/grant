@@ -609,6 +609,9 @@ export interface NotifierManifest {
     webhookSecret?: {
         /** Whether a text is such an address on this platform: the rule the notifier posts by. */
         isAddress(text: string): boolean
+        /** What to copy from where, said where a text is not such an address. It holds no text that was sent. */
+        hint: string
+        words?: Words
     }
 }
 

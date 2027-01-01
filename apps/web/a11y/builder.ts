@@ -288,6 +288,7 @@ export const builderArea: Area = {
             const connection = {
                 id: HTTP,
                 name: 'Deploy API',
+                keeps: 'value' as const,
                 address: 'https://deploy.acme.example',
                 rowVersion: 1,
                 secrets: [],

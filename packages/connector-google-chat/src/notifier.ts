@@ -41,6 +41,11 @@ const WEBHOOK =
 /** Whether a secret's text is one, as it is read: with the spaces around it left off. */
 export const isWebhookUrl = (text: string) => WEBHOOK.test(text.trim())
 
+/** What to do where a text that was to be one is not. */
+export const WEBHOOK_FROM = said('google_chat.webhook_from', {
+    hint: 'Copy the webhook URL from the space’s Apps & integrations > Webhooks; it starts with https://chat.googleapis.com/v1/spaces/.'
+})
+
 /** Spaces whose membership one test asks about at once. */
 const CHECKS_AT_ONCE = 5
 /** No space is asked about later than this into a test: what is under way keeps the rest of its time. */
@@ -154,7 +159,7 @@ export function googleChatNotifier(
             if (!match) {
                 throw invalid(
                     `The secret ${target.address} is not a Google Chat incoming webhook URL.`,
-                    'Copy the webhook URL from the space’s Apps & integrations > Webhooks; it starts with https://chat.googleapis.com/v1/spaces/.'
+                    WEBHOOK_FROM.hint
                 )
             }
 
