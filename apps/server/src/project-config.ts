@@ -173,11 +173,11 @@ const publishBody = z.strictObject({
         .max(64)
         .optional()
         .describe(
-            'Where a project’s own value would be newly sent to a protected environment (CFG-719): the code given with those warnings. Refused again when they are others by now.'
+            'Where a project’s own value would newly be used for a protected environment, sent by an action or posted to by a webhook channel (CFG-719): the code given with those warnings. Refused again when they are others by now.'
         )
 })
 
-/** A warning that a value of the project's own would newly be sent: it is confirmed by itself. */
+/** A warning that a value of the project's own would newly be used: it is confirmed by itself. */
 const isProductionValue = ({ code }: ConfigIssue) => code === 'CFG-719'
 
 /** What confirms exactly the values of a project's own told as newly sent (CFG-719); none where none is. */
@@ -625,7 +625,7 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
             ...said('config.unconfirmed_values', {
                 params: { confirm: values },
                 title: 'Values to confirm',
-                detail: 'This would newly send a protected environment values that the project set itself (CFG-719), so nothing was done. Read those warnings, then send the request again.',
+                detail: 'This would newly use, for a protected environment, values that the project set itself (CFG-719), so nothing was done. Read those warnings, then send the request again.',
                 hint: `Send "confirmProductionValues": "${values}" with it.`
             }),
             ...told

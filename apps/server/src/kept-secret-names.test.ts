@@ -38,6 +38,58 @@ describe('the secret names kept for a project', () => {
     })
 })
 
+describe('the addresses kept for the webhook channels of a project', () => {
+    const connections = [
+        { id: 'chat', kind: 'google_chat', secrets: [{ name: 'SHARED_HOOK' }] },
+        // Its channels read no address, so a project keeps none for it.
+        { id: 'other', kind: 'github', secrets: [] }
+    ]
+    const own = [
+        { connectionId: 'chat', name: 'MY_HOOK' },
+        // Under a name the connector declares, no channel reads a project's value.
+        { connectionId: 'chat', name: 'SERVICE_ACCOUNT_KEY' },
+        { connectionId: 'other', name: 'NOT_TAKEN' }
+    ]
+
+    it('are told with the connection’s own names', async () => {
+        const kept = await keptSecretNames({
+            listConnections: async () => connections as never,
+            listProjectSecrets: async () => own as never
+        })('org', 'project')
+
+        expect([...kept].map(([id, names]) => [id, [...names]])).toEqual([
+            ['chat', ['SHARED_HOOK', 'MY_HOOK']]
+        ])
+    })
+})
+
+describe('the addresses a project keeps of its own, which publishing may warn of', () => {
+    it('are those its channels would read, and no other', async () => {
+        const kept = await ownSecretValues({
+            listConnections: async () =>
+                [
+                    { id: 'chat', kind: 'google_chat', name: 'Chat', secrets: [] },
+                    { id: 'code', kind: 'github', name: 'Code', secrets: [] }
+                ] as never,
+            listProjectSecrets: async () =>
+                [
+                    ['chat', 'MY_HOOK'],
+                    ['chat', 'SERVICE_ACCOUNT_KEY'],
+                    ['code', 'NOT_TAKEN']
+                ].map(([connectionId, name]) => ({
+                    connectionId,
+                    name,
+                    updatedBy: null,
+                    updatedAt: new Date(0),
+                    fingerprint: '1a2b3c4d'
+                })) as never,
+            listUserIdentities: async () => []
+        })('org', 'project', false)
+
+        expect([...kept].map(([id, values]) => [id, [...values.keys()]])).toEqual([['chat', ['MY_HOOK']]])
+    })
+})
+
 describe('the values a project keeps of its own', () => {
     const at = new Date('2026-12-09T10:00:00Z')
     const value = (connectionId: string, name: string, updatedBy: string | null) => ({

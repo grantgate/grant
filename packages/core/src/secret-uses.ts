@@ -50,7 +50,7 @@ const connectionOf = ({ executor: { connection } }: Action) =>
     connection?.startsWith('$') ? undefined : connection
 
 /** The name a webhook channel reads its address under, and through which connection; undefined for others. */
-function addressOf(channel: ProjectConfig['channels'][number]) {
+export function addressOf(channel: ProjectConfig['channels'][number]) {
     // A placeholder an import is yet to fill in is no name.
     if (!targetIsSecretName(channel) || !VAR_NAME.test(channel.target)) return undefined
     const { connection, target } = channel
@@ -117,13 +117,14 @@ export function secretReads(documents: readonly unknown[]) {
     }
 
     const anyProtected = scope.environments.size > 0
-    /** The connections webhook channels read each name through, undefined where one is not filled in. */
+    /** The connections webhook channels read each name through, undefined where an import is to fill one in. */
     const posted = new Map<string, Set<string | undefined>>()
     const channelPlaces = new Map<string, SecretPlace>()
 
     for (const channel of configs.flatMap((config) => config.channels)) {
         const read = addressOf(channel)
-        if (!read) continue
+        // A channel with no connection gets no cards, so it reads nothing through any.
+        if (!read || channel.connection === undefined) continue
         const { through, name } = read
 
         posted.set(name, (posted.get(name) ?? new Set()).add(through))

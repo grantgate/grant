@@ -41,7 +41,7 @@ import { readPatterns } from './pattern-check.ts'
 import type { ConfigMembers, ExecutorChecks } from './ports.ts'
 import { resultNameCheck } from './result-names.ts'
 import { defaultRefusal, takesOptions } from './run-inputs.ts'
-import { named, secretReads } from './secret-uses.ts'
+import { addressOf, named, secretReads } from './secret-uses.ts'
 import { runNameCheck, withNamespaceHint } from './template-names.ts'
 import { type Finding, type Found, piece, told, worded } from './told.ts'
 import { unavailableIssues } from './unavailable.ts'
@@ -88,8 +88,9 @@ export interface ConfigCheckContext {
     members?: ConfigMembers
     /**
      * By connection id, the secret names a value is kept of for this project, by the project or by the
-     * connection: a name read through one of them and not among these is warned of (CFG-208). Leave it out
-     * where no project is in question.
+     * connection: a name read through one of them and not among these is warned of, where an action reads it
+     * (CFG-208) and where a webhook channel posts to it (CFG-720). Leave it out where no project is in
+     * question.
      */
     keptSecrets?: ReadonlyMap<string, ReadonlySet<string>>
     /**
@@ -482,6 +483,19 @@ function checkDocument(document: unknown, context: ConfigCheckContext, cap: Patt
     const variables = variableNameCheck(config)
     const kept = context.keptSecrets
 
+    for (const [index, channel] of config.channels.entries()) {
+        const address = addressOf(channel)
+        const names = address?.through === undefined ? undefined : kept?.get(address.through)
+        if (!address || !names || names.has(address.name)) continue
+
+        // A warning, never a refusal: the value can be set after publishing, and before a card.
+        const why = said('CFG-720', {
+            params: { name: address.name },
+            message: `Neither this project nor the channel’s connection has a secret \`${address.name}\`, so its cards would not be sent. Have a project admin set it on the project’s Secrets page, or set it on the connection’s page.`
+        })
+        report(configIssue(config, 'CFG-720', ['channels', index, 'target'], why, undefined, 'warning'))
+    }
+
     for (const expression of expressionsOf(config)) {
         const { pointer, source, context } = expression
         judge(expression, (found, forDraft) => add(pointer, found, forDraft))
@@ -626,10 +640,11 @@ function checkDocument(document: unknown, context: ConfigCheckContext, cap: Patt
 }
 
 /**
- * The project's own values that a protected action would send, where the published configuration did not
- * protect them (CFG-719). Who may write a value is judged as it is written, so one written before an action
- * reached a protected environment may be a builder's, and it is sent instead of the connection's. Once
- * published, the place is protected and is not told of again.
+ * The project's own values that a publish would newly put to use for a protected environment, where the
+ * published configuration did not protect them (CFG-719): sent by an action that can reach one, or posted to
+ * by a webhook channel while there is one. Who may write a value is judged as it is written, so one written
+ * before its place was protected may be a builder's, or have been set with no passkey, and it is used instead
+ * of the connection's. Once published, the place is protected and is not told of again.
  */
 function newlySent(
     config: ProjectConfig,
@@ -640,10 +655,32 @@ function newlySent(
     if (!own?.size) return []
 
     // Protected as a publish counts it: an environment protected before the change still is, for this one.
-    const guarded = new Set(protectedScope(before ? [before, config] : [config]).actions)
+    const scope = protectedScope(before ? [before, config] : [config])
+    const guarded = new Set(scope.actions)
     // A first publish, or a published configuration that cannot be read, protects nothing that can be told.
     const was = before && secretReads([published])
     const found: ConfigIssue[] = []
+
+    /** What follows where a project that may not use the connection is told now, ahead of being let in. */
+    const onceLetIn = (through: string) => {
+        const listed = { projectIds: connections.get(through)?.projectIds ?? null, protectedOnly: false }
+        const shut = project && connectionRefusal(listed, project.id ?? '', 'not_judged')
+
+        return shut ? ' once the project may use the connection' : ''
+    }
+
+    /** One value: what would newly use it, then who set it, when and which. */
+    const tell = (pointer: Segment[], sends: { message: string; words: Words }, value: OwnSecret) => {
+        const at = `${value.setAt.toISOString().slice(0, 16).replace('T', ' ')} UTC`
+        const by = value.setBy ?? said('setter.gone', { message: 'An account that can no longer be named' })
+        const set = said('CFG-719.set_at', {
+            params: { setAt: value.setAt.toISOString(), fingerprint: value.fingerprint },
+            message: `set it on ${at} (fingerprint \`${value.fingerprint}\`), and the published configuration does not protect that name for this connection. Check that it is the value meant, or have a project admin set it again.`
+        })
+        const why = worded(told`${piece(sends)} ${piece(by)} ${piece(set)}`)
+
+        found.push(configIssue(config, 'CFG-719', pointer, why, undefined, 'warning'))
+    }
 
     for (const { pointer, source, secrets, run } of expressionsOf(config)) {
         const through = secrets && run && guarded.has(run.action) ? run.action.executor.connection : undefined
@@ -653,35 +690,39 @@ function newlySent(
         // A connection for protected environments only sends nothing of an action that has none: it is told of
         // when one is added. A project that may not use the connection is told now, as this publish protects
         // the place and nothing would tell of it once the project is let in.
-        const limits = connections.get(through)
         const best = config.environments.find(
             (env) => env.protected && run?.action.availability.environments.includes(env.id)
         )
-        const only = { projectIds: null, protectedOnly: limits?.protectedOnly ?? false }
+        const only = { projectIds: null, protectedOnly: connections.get(through)?.protectedOnly ?? false }
         if (connectionRefusal(only, '', best ?? null)) continue
-        const listed = { projectIds: limits?.projectIds ?? null, protectedOnly: false }
-        const shut = project && connectionRefusal(listed, project.id ?? '', 'not_judged')
-        const once = shut ? ' once the project may use the connection' : ''
+        const once = onceLetIn(through)
 
         for (const name of new Set(named(source))) {
             const value = values.get(name)
             if (!value || was?.of(through, name).protected) continue
 
-            const at = `${value.setAt.toISOString().slice(0, 16).replace('T', ' ')} UTC`
-            const by =
-                value.setBy ?? said('setter.gone', { message: 'An account that can no longer be named' })
             const sends = said('CFG-719.value', {
                 params: { name, connection: value.connection, once: once ? 'yes' : 'no' },
                 message: `This action can reach a protected environment, and would send the project’s own value of \`${name}\` for the connection \`${value.connection}\`${once}.`
             })
-            const set = said('CFG-719.set_at', {
-                params: { setAt: value.setAt.toISOString(), fingerprint: value.fingerprint },
-                message: `set it on ${at} (fingerprint \`${value.fingerprint}\`), and the published configuration does not protect that name for this connection. Check that it is the value meant, or have a project admin set it again.`
-            })
-            const why = worded(told`${piece(sends)} ${piece(by)} ${piece(set)}`)
-
-            found.push(configIssue(config, 'CFG-719', pointer, why, undefined, 'warning'))
+            tell(pointer, sends, value)
         }
+    }
+
+    // A channel is of no environment: while any is protected, what it posts may be of that one.
+    for (const [index, channel] of scope.environments.size > 0 ? config.channels.entries() : []) {
+        const address = addressOf(channel)
+        if (address?.through === undefined) continue
+        const { through, name } = address
+        const value = own.get(through)?.get(name)
+        if (!value || was?.channelOf(through, name).protected) continue
+
+        const once = onceLetIn(through)
+        const posts = said('CFG-719.channel', {
+            params: { name, connection: value.connection, once: once ? 'yes' : 'no' },
+            message: `While an environment is protected, this channel would post to the address this project keeps of its own under \`${name}\` for the connection \`${value.connection}\`${once}.`
+        })
+        tell(['channels', index, 'target'], posts, value)
     }
 
     return found.map(headerNameHider(config))

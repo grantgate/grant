@@ -360,6 +360,43 @@ describe('checkConfig', () => {
         expect(warned()).toEqual([])
     })
 
+    it('warns of a webhook channel whose address is kept nowhere for its connection', () => {
+        const CHAT = '0193f2c4-0000-7000-8000-0000000000cc'
+        const posting = { kind: 'google_chat', mode: 'webhook', connection: CHAT }
+        const document = documentOf((document) => {
+            document.channels = [
+                { id: 'releases', ...posting, target: 'ROOM_HOOK' },
+                { id: 'alerts', ...posting, target: 'KEPT_HOOK' },
+                // Neither is a name: a space of the app, and a placeholder an import is yet to fill in.
+                { id: 'app', kind: 'google_chat', connection: CHAT, target: 'ROOM_HOOK' },
+                { id: 'unfilled', ...posting, target: '${HOOK}' }
+            ]
+        })
+        const connections = new Map([
+            [CHAT, { kind: 'google_chat', capabilities: ['notifier'], executorKinds: [] }]
+        ])
+        const checkedWith = (keptSecrets?: ReadonlyMap<string, ReadonlySet<string>>) =>
+            checkConfig(document, { ...context, connections, keptSecrets, requireBound: false })
+        const warned = (keptSecrets?: ReadonlyMap<string, ReadonlySet<string>>) =>
+            checkedWith(keptSecrets).warnings.filter((issue) => issue.code === 'CFG-720')
+
+        const kept = new Map([[CHAT, new Set(['KEPT_HOOK'])]])
+
+        expect(warned(kept)).toMatchObject([
+            {
+                severity: 'warning',
+                path: 'channels[releases].target',
+                message: expect.stringContaining('has a secret `ROOM_HOOK`'),
+                words: { id: 'CFG-720', params: { name: 'ROOM_HOOK' } }
+            }
+        ])
+        expect(checkedWith(kept).errors.filter((issue) => issue.code === 'CFG-720')).toEqual([])
+        expect(warned(new Map([[CHAT, new Set(['KEPT_HOOK', 'ROOM_HOOK'])]]))).toEqual([])
+        // A connection that is not told of is not judged, nor is anything without a project.
+        expect(warned(new Map())).toEqual([])
+        expect(warned()).toEqual([])
+    })
+
     it('checks card templates against the actions and environments of the document', () => {
         const checked = checkConfig(
             documentOf((document) => {
@@ -866,6 +903,81 @@ describe('a project’s own value that a protected action would newly send (CFG-
         const prepared = preparePublish(broken, undefined, approval)
         expect(prepared.ok).toBe(false)
         expect(prepared.warnings[0]?.code).toBe('CFG-719')
+    })
+})
+
+describe('a project’s own address that a webhook channel would newly post to (CFG-719)', () => {
+    const CHAT = '0193f2c4-0000-7000-8000-0000000000cc'
+    const chat = { kind: 'google_chat', capabilities: ['notifier'], executorKinds: [] }
+    const value = {
+        connection: 'Chat',
+        setBy: said('setter.name', { params: { name: 'Ann' }, message: 'Ann' }),
+        setAt: new Date('2026-12-30T09:05:59Z'),
+        fingerprint: '1a2b3c4d'
+    }
+    const approval = {
+        ...context,
+        connections: new Map([...context.connections, [CHAT, chat]]),
+        ownSecrets: new Map([[CHAT, new Map([['ROOM_HOOK', value]])]]),
+        requireApprovalForProtectedScope: true
+    }
+    const posting = (target = 'ROOM_HOOK', protectedProduction = true, mode = 'webhook') =>
+        documentOf((document) => {
+            document.channels = [{ id: 'releases', kind: 'google_chat', mode, connection: CHAT, target }]
+            if (!protectedProduction) delete document.environments[1].protected
+        })
+    const without = documentOf((document) => {
+        document.channels = []
+    })
+    const told = (document: unknown, published?: unknown, over: object = {}) =>
+        preparePublish(document, published, { ...approval, ...over }).warnings.filter(
+            (issue) => issue.code === 'CFG-719'
+        )
+
+    it('is told of while an environment is protected, with who set it, when and which', () => {
+        const [issue] = told(posting())
+
+        expect(issue).toMatchObject({ severity: 'warning', path: 'channels[releases].target' })
+        expect(issue?.message).toBe(
+            'While an environment is protected, this channel would post to the address this project keeps of its own under `ROOM_HOOK` for the connection `Chat`. Ann set it on 2026-12-30 09:05 UTC (fingerprint `1a2b3c4d`), and the published configuration does not protect that name for this connection. Check that it is the value meant, or have a project admin set it again.'
+        )
+        expect(issue?.words).toMatchObject({
+            message: [
+                { id: 'CFG-719.channel', params: { name: 'ROOM_HOOK', connection: 'Chat', once: 'no' } },
+                { id: 'setter.name' },
+                { id: 'CFG-719.set_at' }
+            ]
+        })
+        expect(untold(issue as ConfigIssue)).toEqual([])
+    })
+
+    it('is told of where the published configuration did not protect what a channel posts to', () => {
+        // Nothing was protected, or no channel posted there.
+        expect(told(posting(), posting('ROOM_HOOK', false))).toHaveLength(1)
+        expect(told(posting(), without)).toHaveLength(1)
+        // Protected still, by what is published, as this change takes the protection away.
+        expect(told(posting('ROOM_HOOK', false), without)).toHaveLength(1)
+        expect(told(posting(), posting())).toEqual([])
+    })
+
+    it('says nothing while nothing is protected, of an app channel, or of a name no value is kept of', () => {
+        expect(told(posting('ROOM_HOOK', false))).toEqual([])
+        expect(told(posting('ROOM_HOOK', true, 'app'))).toEqual([])
+        expect(told(posting('OTHER_HOOK'))).toEqual([])
+    })
+
+    it('is told of before the project may use the connection', () => {
+        const shut = {
+            connections: new Map([
+                ...context.connections,
+                [CHAT, { ...chat, projectIds: [] } as typeof chat]
+            ]),
+            project: { id: GITHUB }
+        }
+
+        expect(told(posting(), undefined, shut)[0]?.message).toContain(
+            'for the connection `Chat` once the project may use the connection. Ann set it on'
+        )
     })
 })
 

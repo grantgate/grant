@@ -879,12 +879,18 @@ export const SAYINGS = {
     'CFG-506.input_type': { fields: message, params: { some: ['yes', 'no'], type: 'string', types: 'list' } },
     // What publishing says of secrets, choices and defaults.
     'CFG-208': { fields: message, params: { name: 'string' } },
+    // Where a webhook channel posts, and nothing keeps it.
+    'CFG-720': { fields: message, params: { name: 'string' } },
     'CFG-102.unanswered': { fields: message, params: { type: 'string' } },
     'CFG-102.unused': { fields: message, params: { type: 'string' } },
     'CFG-600': { fields: message, params: {} },
     'CFG-103.default_refused': { fields: message, params: {} },
     // A project’s own value that would be newly sent to production (CFG-719), and who set it.
     'CFG-719.value': {
+        fields: message,
+        params: { name: 'string', connection: 'string', once: ['yes', 'no'] }
+    },
+    'CFG-719.channel': {
         fields: message,
         params: { name: 'string', connection: 'string', once: ['yes', 'no'] }
     },

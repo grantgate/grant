@@ -2484,7 +2484,7 @@
     "config": {
         "unconfirmed_values": {
             "title": "ต้องยืนยันค่าที่จะถูกส่ง",
-            "detail": "การเปลี่ยนนี้จะส่งค่าที่โปรเจกต์ตั้งเองไปยัง Environment แบบ Protected เป็นครั้งแรก (CFG-719) จึงยังไม่ได้ทำอะไร อ่านคำเตือนเหล่านั้นแล้วส่งคำขออีกครั้ง",
+            "detail": "การเปลี่ยนนี้จะใช้ค่าที่โปรเจกต์ตั้งเองกับ Environment แบบ Protected เป็นครั้งแรก (CFG-719) จึงยังไม่ได้ทำอะไร อ่านคำเตือนเหล่านั้นแล้วส่งคำขออีกครั้ง",
             "hint": "ส่ง \"confirmProductionValues\": \"{confirm}\" มาด้วย"
         },
         "header_at": {
@@ -3597,12 +3597,18 @@
     "CFG-208": {
         "message": "ทั้งโปรเจกต์นี้และ Connection ของ Action ไม่มี Secret `{name}` การส่งจึงจะไม่สำเร็จ ตั้งค่าที่หน้า Secrets ของโปรเจกต์หรือหน้าของ Connection"
     },
+    "CFG-720": {
+        "message": "ทั้งโปรเจกต์นี้และ Connection ของ Channel ไม่มี Secret `{name}` การ์ดจึงจะส่งไม่ได้ ให้ผู้ดูแลโปรเจกต์ตั้งที่หน้า Secrets ของโปรเจกต์ หรือตั้งที่หน้า Connection"
+    },
     "CFG-600": {
         "message": "อินพุตแบบ Secret มีค่าเริ่มต้นไม่ได้ เพราะจะถูกเก็บในการตั้งค่าที่สมาชิกทุกคนอ่านได้ เอาออก อินพุตนี้มีไว้รับค่าตอนรัน Action ซึ่ง Grant ยังรับไม่ได้ ค่าที่เหมือนเดิมเสมอให้เก็บเป็น Secret ของโปรเจกต์"
     },
     "CFG-719": {
         "value": {
             "message": "Action นี้ไปถึง Environment แบบ Protected ได้ และ{once, select, yes {เมื่อโปรเจกต์ใช้ Connection นี้ได้แล้ว } other {}}จะส่งค่า `{name}` ที่โปรเจกต์ตั้งเองสำหรับ Connection `{connection}`"
+        },
+        "channel": {
+            "message": "ขณะที่มี Environment แบบ Protected อยู่ Channel นี้{once, select, yes {เมื่อโปรเจกต์ใช้ Connection นี้ได้แล้ว } other {}}จะโพสต์ไปยังปลายทางที่โปรเจกต์เก็บไว้เองในชื่อ `{name}` สำหรับ Connection `{connection}`"
         },
         "set_at": {
             "message": "ตั้งค่านี้เมื่อ {setAt} (fingerprint `{fingerprint}`) และการตั้งค่าที่ Publish อยู่ไม่ได้ป้องกันชื่อนี้สำหรับ Connection นี้ ตรวจว่าเป็นค่าที่ต้องการ หรือให้ผู้ดูแลโปรเจกต์ตั้งใหม่"

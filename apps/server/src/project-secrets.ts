@@ -625,12 +625,13 @@ export function projectSecretRoutes(options: ProjectSecretOptions): Hono {
             !connection.secrets.some((secret) => secret.name === name)
         ) {
             const reads = secretReads([published.document])
+            const posted = reads.channelOf(connection.id, name).read
+            const read = reads.of(connection.id, name).read
 
-            if (keptAs(manifest) === 'address') {
-                if (reads.channelOf(connection.id, name).read) return channelPostsThere(c, name)
-            } else if (reads.of(connection.id, name).read) {
-                return actionReads(c, name)
-            }
+            // A channel that posts to it and an action that reads it each keep it. Where both do, or it cannot
+            // be told, the refusal speaks of what the connection keeps.
+            if (posted && (!read || keptAs(manifest) === 'address')) return channelPostsThere(c, name)
+            if (read) return actionReads(c, name)
         }
 
         // What the caller saw, under the name judged: the store deletes exactly that or nothing.
