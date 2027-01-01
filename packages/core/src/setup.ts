@@ -3,6 +3,7 @@
 // lets the first person who signs in become instance admin and owner of the first organization. Nobody can
 // take over a new instance just by reaching its URL first.
 
+import { said, type Words } from '@grantgate/words'
 import type { Clock, IdGenerator, SetupRepository, SetupTokenRecord, SetupTokens } from './ports.ts'
 import { hasHiddenChars } from './release-type.ts'
 
@@ -28,9 +29,21 @@ export interface SetupError {
         | 'setup.passkey_required'
         | 'setup.slug_taken'
     status: 401 | 404 | 409 | 422
+    title: string
     message: string
     hint?: string
+    /** Names the title, the message and the hint, so that a page can say them in another language. */
+    words?: Words
     details?: unknown
+}
+
+/** A refusal with its sentences, given as a page's answer names them. */
+function refusal(
+    code: SetupError['code'],
+    status: SetupError['status'],
+    { title, detail, hint, words }: { title: string; detail: string; hint: string; words: Words }
+): SetupError {
+    return { code, status, title, message: detail, hint, words }
 }
 
 export type StartSetupResult =
@@ -70,18 +83,57 @@ export async function startSetup(ports: SetupPorts, preset?: string): Promise<St
     return { state: 'pending', token, expiresAt }
 }
 
-const completedError: SetupError = {
-    code: 'setup.completed',
-    status: 404,
-    message: 'This instance is already set up.',
-    hint: 'Sign in instead.'
-}
+const completedError = refusal(
+    'setup.completed',
+    404,
+    said('setup.completed', {
+        title: 'Already set up',
+        detail: 'This instance is already set up.',
+        hint: 'Sign in instead.'
+    })
+)
 
-const invalidTokenError: SetupError = {
-    code: 'setup.invalid_token',
-    status: 401,
-    message: 'The setup token is not valid: it is mistyped or expired.',
-    hint: 'Open the setup link the server printed on standard output in the last 24 hours, or, if GRANT_SETUP_TOKEN is set, put its value after #token= in the link. Without GRANT_SETUP_TOKEN, restarting the server prints a new link.'
+const INVALID_TOKEN = 'Setup token not valid'
+
+const invalidTokenError = refusal(
+    'setup.invalid_token',
+    401,
+    said('setup.invalid_token.expired', {
+        title: INVALID_TOKEN,
+        detail: 'The setup token is not valid: it is mistyped or expired.',
+        hint: 'Open the setup link the server printed on standard output in the last 24 hours, or, if GRANT_SETUP_TOKEN is set, put its value after #token= in the link. Without GRANT_SETUP_TOKEN, restarting the server prints a new link.'
+    })
+)
+
+/** The refusal of a request with no setup token at all. */
+export const missingSetupTokenError = refusal(
+    'setup.invalid_token',
+    401,
+    said('setup.invalid_token.missing', {
+        title: INVALID_TOKEN,
+        detail: 'Send the setup token as "Authorization: Bearer grant_setup_…".',
+        hint: 'Open the setup URL from the server log.'
+    })
+)
+
+/** The refusal of what was entered for the organization: one sentence for each field that is wrong. */
+function organizationError(issues: ReturnType<typeof organizationIssues>['issues']): SetupError {
+    const text = {
+        title: 'Organization not valid',
+        detail: issues.map((issue) => issue.message).join(' '),
+        hint: 'Fix the organization name and URL name, then finish setup.'
+    }
+    const [first, second] = issues.map((issue) => issue.field)
+    const named = second
+        ? said('setup.invalid_organization.both', {
+              ...text,
+              params: { nameMax: ORGANIZATION_NAME_MAX, slugMax: ORGANIZATION_SLUG_MAX }
+          })
+        : first === 'name'
+          ? said('setup.invalid_organization.name', { ...text, params: { max: ORGANIZATION_NAME_MAX } })
+          : said('setup.invalid_organization.slug', { ...text, params: { max: ORGANIZATION_SLUG_MAX } })
+
+    return { ...refusal('setup.invalid_organization', 422, named), details: { issues } }
 }
 
 /** The token can finish setup now. Says the same for a wrong, an expired and a replaced token. */
@@ -156,28 +208,17 @@ export async function completeSetup(
     const { name, slug, issues } = organizationIssues(input.organization)
 
     if (issues.length > 0) {
-        return {
-            ok: false,
-            error: {
-                code: 'setup.invalid_organization',
-                status: 422,
-                message: issues.map((issue) => issue.message).join(' '),
-                hint: 'Fix the organization name and URL name, then finish setup.',
-                details: { issues }
-            }
-        }
+        return { ok: false, error: organizationError(issues) }
     }
 
     if (input.passkeyMissing) {
-        return {
-            ok: false,
-            error: {
-                code: 'setup.passkey_required',
-                status: 409,
-                message: 'Add a passkey to your account before you finish setup.',
-                hint: 'The instance admin needs a second way to prove who they are. Add a passkey on this device, then finish setup.'
-            }
-        }
+        const named = said('setup.passkey_required', {
+            title: 'Passkey required',
+            detail: 'Add a passkey to your account before you finish setup.',
+            hint: 'The instance admin needs a second way to prove who they are. Add a passkey on this device, then finish setup.'
+        })
+
+        return { ok: false, error: refusal('setup.passkey_required', 409, named) }
     }
 
     const organizationId = ports.ids.next()
@@ -194,15 +235,14 @@ export async function completeSetup(
     }
 
     if (result === 'slug_taken') {
-        return {
-            ok: false,
-            error: {
-                code: 'setup.slug_taken',
-                status: 409,
-                message: `An organization already uses the URL name ${slug}.`,
-                hint: 'Choose another URL name.'
-            }
-        }
+        const named = said('setup.slug_taken', {
+            params: { slug },
+            title: 'URL name taken',
+            detail: `An organization already uses the URL name ${slug}.`,
+            hint: 'Choose another URL name.'
+        })
+
+        return { ok: false, error: refusal('setup.slug_taken', 409, named) }
     }
 
     // Another request finished setup with this token first, or it expired meanwhile.

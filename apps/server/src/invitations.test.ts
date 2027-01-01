@@ -652,7 +652,7 @@ describe('an invitation', () => {
 
         for (let tries = 0; tries < 10; tries += 1) expect((await guess(one)).status).toBe(404)
         const eleventh = await guess(one.toUpperCase())
-        expect(await named(eleventh.clone())).toBe('rate_limited.invitation_link')
+        expect(await named(eleventh.clone())).toBe('rate_limited.wait_minute')
         expect([eleventh.headers.get('retry-after'), ...(await codeOf(eleventh))]).toEqual([
             '60',
             429,

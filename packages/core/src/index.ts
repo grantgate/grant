@@ -311,6 +311,7 @@ export {
     type CompleteSetupInput,
     checkSetupToken,
     completeSetup,
+    missingSetupTokenError,
     ORGANIZATION_NAME_MAX,
     ORGANIZATION_SLUG,
     ORGANIZATION_SLUG_MAX,

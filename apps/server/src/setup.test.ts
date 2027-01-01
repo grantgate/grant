@@ -10,6 +10,7 @@ import type { Auth, AuthSession } from '@grantgate/auth'
 import { createAuth, createSetupTokens } from '@grantgate/auth'
 import { startSetup, uuidv7Generator } from '@grantgate/core'
 import { openSqlite, type Store } from '@grantgate/db'
+import { untold } from '@grantgate/words/testing'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { createDescribedApp as createApp } from './openapi.fixtures.ts'
 import { rateLimit } from './rate-limit.ts'
@@ -222,7 +223,14 @@ describe('setup over HTTP', () => {
 
             expect(refused.status).toBe(401)
             expect(refused.headers.get('www-authenticate')).toBe('Bearer')
-            expect(await refused.json()).toMatchObject({ code: 'setup.invalid_token' })
+            const body = await refused.json()
+            expect(body).toMatchObject({
+                code: 'setup.invalid_token',
+                words: {
+                    id: `setup.invalid_token.${'authorization' in headers ? 'expired' : 'missing'}`
+                }
+            })
+            expect(untold(body as Parameters<typeof untold>[0])).toEqual([])
         }
     })
 
@@ -293,7 +301,10 @@ describe('setup over HTTP', () => {
         const signIn = await finish(undefined)
 
         expect(signIn.status).toBe(401)
-        expect(await signIn.json()).toMatchObject({ code: 'auth.unauthenticated' })
+        expect(await signIn.json()).toMatchObject({
+            code: 'auth.unauthenticated',
+            words: { id: 'auth.unauthenticated.setup' }
+        })
 
         const wrong = await finish(undefined, undefined, bearer('grant_setup_nope'))
         expect(await wrong.json()).toMatchObject({ code: 'setup.invalid_token' })
@@ -315,13 +326,17 @@ describe('setup over HTTP', () => {
         expect(shape.status).toBe(422)
         expect(await shape.json()).toMatchObject({
             code: 'validation.failed',
+            words: { id: 'validation.failed.setup_body' },
             errors: [{ pointer: '/organization' }]
         })
+        const huge = await finish(owner, { name: 'a'.repeat(9_000), slug: 'acme' })
+        expect(await huge.json()).toMatchObject({ words: { id: 'request.too_large.setup' } })
 
         const slug = await finish(owner, { name: 'Acme', slug: 'Acme Inc' })
         expect(slug.status).toBe(422)
         expect(await slug.json()).toMatchObject({
             code: 'setup.invalid_organization',
+            words: { id: 'setup.invalid_organization.slug', params: { max: 48 } },
             details: { issues: [{ field: 'slug' }] }
         })
     })
@@ -346,15 +361,14 @@ describe('setup over HTTP', () => {
                 clientIp: () => '198.51.100.7'
             }
         })
-        const statuses = []
+        const answers: Response[] = []
 
         for (let attempt = 0; attempt < 6; attempt += 1) {
-            statuses.push(
-                (await limited.request(`${BASE}/api/v1/setup`, { headers: bearer('wrong') })).status
-            )
+            answers.push(await limited.request(`${BASE}/api/v1/setup`, { headers: bearer('wrong') }))
         }
 
-        expect(statuses).toEqual([401, 401, 401, 401, 401, 429])
+        expect(answers.map(({ status }) => status)).toEqual([401, 401, 401, 401, 401, 429])
+        expect(await answers[5]?.json()).toMatchObject({ words: { id: 'rate_limited.wait_minute' } })
     })
 
     it('says who is not signed in, and hands /api/auth to Better Auth with the client address', async () => {

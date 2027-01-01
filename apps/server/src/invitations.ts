@@ -268,7 +268,7 @@ export function invitationRoutes(options: InvitationRouteOptions): Hono {
             {
                 status: 429,
                 code: 'rate_limited',
-                ...said('rate_limited.invitation_link', {
+                ...said('rate_limited.wait_minute', {
                     title: 'Too many requests',
                     detail: 'Wait a minute, then try again.'
                 })

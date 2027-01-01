@@ -37,8 +37,7 @@
     "apps/server/src/run-work-routes.ts": 6,
     "apps/server/src/run-work.ts": 1,
     "apps/server/src/runs.ts": 11,
-    "apps/server/src/setup-checklist.ts": 4,
-    "apps/server/src/setup.ts": 15,
+    "apps/server/src/setup-checklist.ts": 2,
     "apps/server/src/tag-test.ts": 7,
     "apps/server/src/templates.ts": 2,
     "apps/server/src/tokens.ts": 9,
@@ -48,5 +47,5 @@
     "packages/core/src/release-type.ts": 5,
     "packages/core/src/run-callback.ts": 15,
     "packages/core/src/run-card-input.ts": 2,
-    "packages/core/src/setup.ts": 11
+    "packages/core/src/setup.ts": 2
 }
