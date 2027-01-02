@@ -10,6 +10,7 @@ export {
     parseCalverFormat
 } from './calver.ts'
 export { canonicalJson, documentHash } from './canonical.ts'
+export { channelTestStanding } from './channel-test.ts'
 export {
     type ConnectionLimits,
     type ConnectionRefusal,

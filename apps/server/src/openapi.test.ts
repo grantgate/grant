@@ -49,6 +49,13 @@ const identity: Everything = {
     releaseActions: stores,
     ruleTest: { ...stores, roles: unused },
     routeTest: { ...stores, roles: unused },
+    channelTest: {
+        ...stores,
+        roles: unused,
+        notifierFor: unused,
+        pace: unused,
+        log: unused
+    },
     setupChecklist: { ...stores, roles: unused },
     runReads: stores,
     overview: stores,

@@ -29,7 +29,7 @@ export async function configurableProject(
     c: Context,
     { auth, store, roles, clock }: ConfigToolPorts,
     cannot: string,
-    of?: 'snippets' | 'setup' | 'tags' | 'routes' | 'rules'
+    of?: 'snippets' | 'setup' | 'tags' | 'routes' | 'rules' | 'channels'
 ) {
     const allowed = await orgAccess(c, auth)
     if (!allowed.ok) return allowed
