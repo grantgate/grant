@@ -22,7 +22,7 @@ const document = {
         { id: 'chat', kind: 'teams', target: '19:abc@thread.tacv2' },
         // An email channel writes to its addresses in any mode: no secret to name.
         { id: 'mail', kind: 'email', mode: 'webhook', target: 'release@acme.test' },
-        // A webhook URL written as the target is no secret's name: its host is called.
+        // A webhook URL written as the target is no secret's name: it is shown nowhere.
         { id: 'direct', kind: 'webhook', target: 'https://hooks.acme.test/T0K3N' },
         // A placeholder, as an export leaves a URL it took out: a secret's name, given at import.
         { id: 'given', kind: 'webhook', target: '${CHANNEL_GIVEN_TARGET}' }
@@ -170,8 +170,10 @@ describe('importRisks', () => {
                 danger: false
             }
         ])
-        // Hosts written in the document; an HTTP button's is its connection's, so none is listed for it.
-        expect(risks.hosts).toEqual(['status.acme.test', 'hooks.acme.test'])
+        // Hosts written in the document; an HTTP button's is its connection's, so none is listed for it. Nor
+        // is one written as a channel's target, which is refused and shown to no one.
+        expect(risks.hosts).toEqual(['status.acme.test'])
+        expect(JSON.stringify(risks)).not.toContain('T0K3N')
         // Remote options come from a path on a connection's host: listed as such, not as a host.
         expect(risks.remoteOptions).toEqual([
             { action: 'tricky', input: 'region', connection: '${CONNECTION_OPTIONS}', path: '/regions' }

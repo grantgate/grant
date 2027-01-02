@@ -396,7 +396,8 @@ describe('a test of a connection whose channels read a project’s address', () 
         const { checks } = await run([{ ...channel(web, 'web', 'releases'), mode: 'app' }])
 
         expect(checks.filter(({ id }) => id.startsWith('webhook:'))).toEqual([])
-        expect(checks).toContainEqual(expect.objectContaining({ id: 'space:ROOM_HOOK', status: 'fail' }))
+        // A secret's name is no space: the check fails it without quoting it.
+        expect(checks).toContainEqual(expect.objectContaining({ id: 'space:(unfit)', status: 'fail' }))
     })
 
     it('counts the channels past ten', async () => {

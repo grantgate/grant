@@ -2,14 +2,7 @@
 // Where a test card may go (04 §13.1). The server refuses by this, and the Channels page says so before a
 // press, so it reads a document as loosely as a page holds one.
 
-const field = (value: unknown, name: string) =>
-    value && typeof value === 'object' ? (value as Record<string, unknown>)[name] : undefined
-
-const list = (document: unknown, name: string) => {
-    const found = field(document, name)
-
-    return Array.isArray(found) ? found : []
-}
+import { field, list } from './json.ts'
 
 /** By what connection a channel posts, and to what chat. */
 function place(document: unknown, channelId: unknown) {

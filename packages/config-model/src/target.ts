@@ -1,0 +1,144 @@
+// SPDX-License-Identifier: Apache-2.0
+// What may be written as a channel's target (03 §10): one rule, asked where a draft is saved, a file is
+// imported or exported, a configuration is published and a card is sent. It is not in the schema: a published
+// revision that has such a target goes on being read. No sentence here holds the target, which may be the
+// whole credential a webhook posts with.
+
+import { said } from '@grantgate/words'
+import { type ConfigIssue, configIssue } from './issues.ts'
+import { field } from './json.ts'
+import { PLACEHOLDER, VAR_NAME } from './primitives.ts'
+import { holdsUrl } from './url.ts'
+
+/** A Google Chat space's name. */
+export const GOOGLE_CHAT_SPACE = /^spaces\/[A-Za-z0-9_-]+$/
+
+/** As many as are told of one document. */
+const MAX_TOLD = 100
+
+/**
+ * A channel that posts to an incoming-webhook URL: a `webhook` channel, or any other in webhook mode but
+ * email, whose target is its addresses in any mode (03 §10.2, the connector SDK's ChannelTarget).
+ */
+// A channel without a `mode` takes its connection's (03 §10.1). Until connections are stored (S4), no
+// connection says it is webhook-only and none defaults to webhook mode, so `mode` decides; when one can,
+// this must read the mode it gives too.
+export function postsToWebhook(channel: { kind: string; mode?: string | undefined }) {
+    return channel.kind === 'webhook' || (channel.mode === 'webhook' && channel.kind !== 'email')
+}
+
+/** `url`: a URL or a part of one. `secret` and `space`: not what the channel's way of posting takes. */
+export type TargetFault = 'url' | 'secret' | 'space'
+
+/**
+ * Why a channel may not be given its target; undefined where it may, or where nothing can be told: no target
+ * yet, or an import's `${NAME}` still to be filled. The channel is read as loosely as a draft holds one, and
+ * its target without the blanks around it, as the schema reads it.
+ */
+export function targetFault(channel: unknown): TargetFault | undefined {
+    const written = field(channel, 'target')
+    const target = typeof written === 'string' ? written.trim() : ''
+    if (!target || PLACEHOLDER.test(target)) return undefined
+    if (holdsUrl(target)) return 'url'
+
+    const kind = field(channel, 'kind')
+    const mode = field(channel, 'mode')
+    const way = { kind: typeof kind === 'string' ? kind : '', mode: typeof mode === 'string' ? mode : '' }
+    if (postsToWebhook(way)) return VAR_NAME.test(target) ? undefined : 'secret'
+
+    return way.kind === 'google_chat' && !GOOGLE_CHAT_SPACE.test(target) ? 'space' : undefined
+}
+
+const refusals = {
+    url: () =>
+        said('CFG-611.url', {
+            message:
+                'The target holds a URL, which may be all it takes to post to the chat. Write the name of the secret that holds the webhook URL, or the space, in its place. Where the URL was saved or shared, replace that webhook in the chat.'
+        }),
+    secret: () =>
+        said('CFG-611.secret', {
+            message:
+                'The target of a webhook channel is the name of a secret, such as RELEASE_HOOK_URL. Write a name here, and keep the webhook URL under it: on the project’s Secrets page or the connection’s page.'
+        }),
+    space: () =>
+        said('CFG-611.space', {
+            message:
+                'The target of a Google Chat app channel is a space name, such as spaces/AAAA. Copy it from the space’s URL.'
+        })
+}
+
+/** A target that is no text at all, which only a document written by hand can hold. */
+const notText = (target: unknown) =>
+    holdsUrl(JSON.stringify(target) ?? '')
+        ? refusals.url()
+        : said('CFG-611.text', {
+              message:
+                  'The target is not text. Write the name of the secret that holds the webhook URL, such as RELEASE_HOOK_URL, or the space, such as spaces/AAAA.'
+          })
+
+/**
+ * The channels of a document that may be of any shape, each with where it is: one written as an object is read
+ * by its values. A key that holds a URL is told by its place, so that no path repeats it.
+ */
+function channelsOf(document: unknown) {
+    const found = field(document, 'channels')
+    if (!found || typeof found !== 'object') return []
+
+    return Object.entries(found).map(([key, channel], index) => {
+        const at = Array.isArray(found) || holdsUrl(key) ? index : key
+
+        return { at, id: field(channel, 'id') ?? (Array.isArray(found) ? undefined : key), channel }
+    })
+}
+
+const warnings = {
+    secret: () =>
+        said('CFG-721.secret', {
+            message:
+                'This channel gets no cards: its target is not the name of a secret. Write a name, such as RELEASE_HOOK_URL, and keep the webhook URL under it.'
+        }),
+    space: () =>
+        said('CFG-721.space', {
+            message:
+                'This channel gets no cards: its target is not a Google Chat space name. Write one such as spaces/AAAA.'
+        })
+}
+
+export interface TargetCheck {
+    /**
+     * Whether what is newly written is being judged: a wrong shape that is no URL is refused too (CFG-611),
+     * and so is a target that is not text. Without it, a wrong shape is warned of (CFG-721): that channel gets
+     * no cards, and the rest works.
+     */
+    refuse?: boolean
+    /** Documents whose targets stand as they are: one of them, on the channel of the same id, is not told of. */
+    standing?: readonly unknown[]
+}
+
+/** The channels of a document, of whatever shape, whose target may not be what it is, at their places. */
+export function targetIssues(
+    document: unknown,
+    { refuse = false, standing = [] }: TargetCheck = {}
+): ConfigIssue[] {
+    const written = ({ id, channel }: { id: unknown; channel: unknown }) =>
+        JSON.stringify([id, field(channel, 'target')])
+    const stood = new Set(standing.flatMap((each) => channelsOf(each).map(written)))
+    const found: ConfigIssue[] = []
+
+    for (const each of channelsOf(document)) {
+        const target = field(each.channel, 'target')
+        const fault = targetFault(each.channel)
+        const other = refuse && target !== undefined && typeof target !== 'string'
+        if ((!fault && !other) || stood.has(written(each))) continue
+        const at = ['channels', each.at, 'target']
+
+        if (!fault) found.push(configIssue(document, 'CFG-611', at, notText(target)))
+        else if (fault === 'url' || refuse)
+            found.push(configIssue(document, 'CFG-611', at, refusals[fault]()))
+        else found.push(configIssue(document, 'CFG-721', at, warnings[fault]()))
+
+        if (found.length >= MAX_TOLD) break
+    }
+
+    return found
+}

@@ -1064,3 +1064,36 @@ describe('the limits on a connection, at publish (CFG-215, CFG-216)', () => {
         expect(told(checked.warnings)).toEqual([`${code} warning`])
     })
 })
+
+describe('a channel’s target', () => {
+    const CHAT = '0193f2c4-0000-7000-8000-00000000c4a7'
+    const connections = new Map([
+        ...context.connections,
+        [CHAT, { kind: 'google_chat', capabilities: ['notifier'], executorKinds: [] }]
+    ])
+    const posting = (target: string) =>
+        documentOf((doc) => {
+            doc.channels = [{ id: 'team', kind: 'google_chat', connection: CHAT, target, mode: 'webhook' }]
+            doc.routing = [{ id: 'all', when: 'true', channels: ['team'] }]
+        })
+    const at = 'channels[team].target'
+
+    it('warns at publish of a shape that cannot work, and refuses it in a transfer', () => {
+        const document = posting('spaces/AAAA')
+        const published = checkConfig(document, { ...context, connections })
+        const transfer = checkConfig(document, { ...context, connections, transfer: true })
+
+        expect(published.errors).toEqual([])
+        expect(published.warnings).toContainEqual(expect.objectContaining({ code: 'CFG-721', path: at }))
+        expect(transfer.errors).toMatchObject([{ code: 'CFG-611', path: at }])
+    })
+
+    it.each([false, true])('refuses a URL, transfer %s', (transfer) => {
+        const document = posting('https://chat.googleapis.com/v1/spaces/A/messages?key=k-31')
+        const checked = checkConfig(document, { ...context, connections, transfer })
+
+        expect(checked.errors).toMatchObject([{ code: 'CFG-611', path: at }])
+        // The document comes back with the answer, as it was given; the issues say nothing of it.
+        expect(JSON.stringify([checked.errors, checked.warnings])).not.toContain('k-31')
+    })
+})

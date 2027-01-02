@@ -17,7 +17,7 @@ import {
     ConnectorError,
     checkFailure,
     type HealthCheck,
-    holdsAddress,
+    holdsUrl,
     type InteractionContext,
     type InteractionReply,
     type MessageRef,
@@ -30,7 +30,7 @@ import {
 } from '@grantgate/connector-sdk'
 import { CHAT_API, ChatClient, jsonObject, MESSAGE, SPACE } from './client.ts'
 import type { GoogleChatConfig } from './config.ts'
-import { checkOf, led } from './health.ts'
+import { checkOf, led, takes } from './health.ts'
 
 const invalid = (message: string, hint: string) =>
     new ConnectorError('invalid_request', message, { retryable: false, sentToProvider: 'no', hint })
@@ -155,12 +155,24 @@ export function googleChatNotifier(
         }
         const reply = options.threadKey ? 'messageReplyOption=REPLY_MESSAGE_FALLBACK_TO_NEW_THREAD' : ''
 
-        // Quoted nowhere: not even as the name of a secret the connection lacks.
-        if (holdsAddress(target.address)) {
+        // Only a secret's name or a space is gone on with, and nothing else is quoted: not even as the name
+        // of a secret the connection lacks.
+        if (holdsUrl(target.address)) {
             throw invalid(
-                'The channel has an address written as its target, so nothing was sent.',
+                'The channel has a URL written as its target, so nothing was sent.',
                 'Replace it with the name of the secret that holds the webhook URL, or with the space.'
             )
+        }
+        if (!takes(target)) {
+            throw target.mode === 'webhook'
+                ? invalid(
+                      'The target of the webhook channel is not the name of a secret, so nothing was sent.',
+                      'Write the name of the secret that holds the webhook URL, such as RELEASE_HOOK_URL.'
+                  )
+                : invalid(
+                      'The target of the channel is not a Google Chat space name, so nothing was sent.',
+                      'Use the space name from its URL, such as spaces/AAAA.'
+                  )
         }
 
         if (target.mode === 'webhook') {
@@ -182,13 +194,6 @@ export function googleChatNotifier(
             })
             // Webhook messages cannot be updated (20.9): the ref says so, so core falls back (CARD-300).
             return { ...(await created(response)), via: 'webhook' }
-        }
-
-        if (!SPACE.test(target.address)) {
-            throw invalid(
-                `${target.address} is not a Google Chat space name.`,
-                'Use the space name from its URL, such as spaces/AAAA.'
-            )
         }
 
         const response = await client.call(
@@ -361,15 +366,32 @@ export function googleChatNotifier(
             const late = () => ctx.signal.aborted || ctx.clock.now().getTime() - started >= START_WITHIN_MS
 
             const checkTarget = async (target: ChannelTarget): Promise<HealthCheck> => {
-                if (holdsAddress(target.address)) {
-                    return {
-                        id: checkOf(target),
-                        status: 'fail',
-                        ...said('google_chat.check.address_target', {
+                // Of these nothing is quoted, and nothing is read or asked.
+                const unfit = (sentence: Pick<HealthCheck, 'message' | 'words'>): HealthCheck => ({
+                    id: checkOf(target),
+                    status: 'fail',
+                    ...sentence
+                })
+                if (holdsUrl(target.address)) {
+                    return unfit(
+                        said('google_chat.check.url_target', {
                             message:
-                                'An address is written as the target of a channel, so it gets no cards. Replace it with the name of the secret that holds the webhook URL, or with the space. The address is written in the configuration, so replace that webhook in the chat too.'
+                                'A URL is written as the target of a channel, so it gets no cards. Replace it with the name of the secret that holds the webhook URL, or with the space. The URL is written in the configuration, so replace that webhook in the chat too.'
                         })
-                    }
+                    )
+                }
+                if (!takes(target)) {
+                    return unfit(
+                        target.mode === 'webhook'
+                            ? said('google_chat.check.not_a_secret_name', {
+                                  message:
+                                      'The target of a webhook channel is not the name of a secret; write the name of the secret that holds the webhook URL, such as RELEASE_HOOK_URL.'
+                              })
+                            : said('google_chat.check.not_a_space', {
+                                  message:
+                                      'The target of a channel is not a Google Chat space name; use one such as spaces/AAAA.'
+                              })
+                    )
                 }
 
                 if (target.mode === 'webhook') {
@@ -401,17 +423,6 @@ export function googleChatNotifier(
 
                 const id = `space:${target.address}`
                 const space = { space: target.address }
-
-                if (!SPACE.test(target.address)) {
-                    return {
-                        id,
-                        status: 'fail',
-                        ...said('google_chat.check.not_a_space', {
-                            params: space,
-                            message: `${target.address} is not a Google Chat space name; use one such as spaces/AAAA.`
-                        })
-                    }
-                }
 
                 if (account?.status !== 'ok') {
                     return {

@@ -3612,6 +3612,14 @@
     "CFG-720": {
         "message": "ทั้งโปรเจกต์นี้และ Connection ของ Channel ไม่มี Secret `{name}` การ์ดจึงจะส่งไม่ได้ ให้ผู้ดูแลโปรเจกต์ตั้งที่หน้า Secrets ของโปรเจกต์ หรือตั้งที่หน้า Connection"
     },
+    "CFG-721": {
+        "secret": {
+            "message": "Channel นี้จะไม่ได้รับการ์ด เพราะปลายทางไม่ใช่ชื่อ Secret ให้เขียนชื่อ เช่น RELEASE_HOOK_URL แล้วเก็บที่อยู่ webhook ไว้ใต้ชื่อนั้น"
+        },
+        "space": {
+            "message": "Channel นี้จะไม่ได้รับการ์ด เพราะปลายทางไม่ใช่ชื่อ space ของ Google Chat ให้เขียนชื่อแบบ spaces/AAAA"
+        }
+    },
     "CFG-600": {
         "message": "อินพุตแบบ Secret มีค่าเริ่มต้นไม่ได้ เพราะจะถูกเก็บในการตั้งค่าที่สมาชิกทุกคนอ่านได้ เอาออก อินพุตนี้มีไว้รับค่าตอนรัน Action ซึ่ง Grant ยังรับไม่ได้ ค่าที่เหมือนเดิมเสมอให้เก็บเป็น Secret ของโปรเจกต์"
     },
@@ -3907,6 +3915,23 @@
     "CFG-706": {
         "placeholder": {
             "message": "ประกาศช่องว่าง `{name}` ไว้แต่ไม่ได้ใช้"
+        }
+    },
+    "CFG-611": {
+        "url": {
+            "message": "ปลายทางมี URL เขียนไว้ ซึ่งอาจใช้โพสต์เข้าแชตได้เลย ให้เขียนชื่อ Secret ที่เก็บที่อยู่ webhook หรือชื่อ space แทน ถ้า URL นั้นเคยถูกบันทึกหรือส่งต่อแล้ว ให้เปลี่ยน webhook นั้นในแชตด้วย"
+        },
+        "secret": {
+            "message": "ปลายทางของ Channel แบบ webhook คือชื่อ Secret เช่น RELEASE_HOOK_URL ให้เขียนชื่อไว้ที่นี่ แล้วเก็บที่อยู่ webhook ไว้ใต้ชื่อนั้นในหน้า Secrets ของโปรเจกต์หรือหน้า Connection"
+        },
+        "space": {
+            "message": "ปลายทางของ Channel แบบแอป Google Chat คือชื่อ space เช่น spaces/AAAA คัดลอกได้จากที่อยู่ของ space"
+        },
+        "text": {
+            "message": "ปลายทางต้องเป็นข้อความ ให้เขียนชื่อ Secret ที่เก็บที่อยู่ webhook เช่น RELEASE_HOOK_URL หรือชื่อ space เช่น spaces/AAAA"
+        },
+        "placeholder": {
+            "message": "Placeholder `{name}` ใช้เติมปลายทางของ Channel แต่ค่าเริ่มต้น ตัวอย่าง หรือตัวเลือกของมันมี URL เขียนไว้ ให้เอา URL ออก และถ้าไฟล์นี้เคยถูกส่งต่อ ให้เปลี่ยน webhook นั้นในแชตด้วย"
         }
     },
     "CFG-609": {
@@ -5281,10 +5306,13 @@
                 "message": "Secret {secret} ไม่ได้เก็บที่อยู่ webhook ของ Google Chat คัดลอกจาก Apps & integrations > Webhooks ของ space ซึ่งขึ้นต้นด้วย https://chat.googleapis.com/v1/spaces/"
             },
             "not_a_space": {
-                "message": "{space} ไม่ใช่ชื่อ space ของ Google Chat ใช้ชื่อแบบ spaces/AAAA"
+                "message": "ปลายทางของ Channel ไม่ใช่ชื่อ space ของ Google Chat ใช้ชื่อแบบ spaces/AAAA"
             },
-            "address_target": {
-                "message": "มี Channel ที่เขียนที่อยู่ไว้เป็นปลายทาง จึงไม่ได้รับการ์ด เปลี่ยนเป็นชื่อ secret ที่เก็บที่อยู่ webhook หรือชื่อ space และที่อยู่นั้นถูกเขียนไว้ในการตั้งค่าแล้ว ให้เปลี่ยน webhook นั้นในแชตด้วย"
+            "not_a_secret_name": {
+                "message": "ปลายทางของ Channel แบบ webhook ไม่ใช่ชื่อ Secret ให้เขียนชื่อ Secret ที่เก็บที่อยู่ webhook เช่น RELEASE_HOOK_URL"
+            },
+            "url_target": {
+                "message": "มี Channel ที่เขียน URL ไว้เป็นปลายทาง จึงไม่ได้รับการ์ด เปลี่ยนเป็นชื่อ Secret ที่เก็บที่อยู่ webhook หรือชื่อ space และ URL นั้นถูกเขียนไว้ในการตั้งค่าแล้ว ให้เปลี่ยน webhook นั้นในแชตด้วย"
             },
             "membership_unknown": {
                 "message": "ตรวจว่าเป็นสมาชิกของ {space} ไม่ได้จนกว่า service account จะเข้าสู่ระบบได้"
@@ -5335,9 +5363,17 @@
         }
     },
     "channel_test": {
-        "address": {
+        "secret": {
             "title": "Channel นี้ยังรับการ์ดไม่ได้",
-            "detail": "Channel {channel} เขียนที่อยู่ไว้เป็นปลายทาง จึงไม่ส่งอะไรไปที่ Channel นี้ เปลี่ยนเป็นชื่อ secret ที่เก็บที่อยู่ webhook หรือชื่อ space และที่อยู่นั้นถูกเขียนไว้ในการตั้งค่าแล้ว ให้เปลี่ยน webhook นั้นในแชตด้วย"
+            "detail": "ปลายทางของ Channel {channel} ไม่ใช่ชื่อ Secret ให้เขียนชื่อ Secret ที่เก็บที่อยู่ webhook เช่น RELEASE_HOOK_URL"
+        },
+        "space": {
+            "title": "Channel นี้ยังรับการ์ดไม่ได้",
+            "detail": "ปลายทางของ Channel {channel} ไม่ใช่ชื่อ space ของ Google Chat ให้เขียนชื่อแบบ spaces/AAAA"
+        },
+        "url": {
+            "title": "Channel นี้ยังรับการ์ดไม่ได้",
+            "detail": "Channel {channel} เขียน URL ไว้เป็นปลายทาง จึงไม่ส่งอะไรไปที่ Channel นี้ เปลี่ยนเป็นชื่อ Secret ที่เก็บที่อยู่ webhook หรือชื่อ space และ URL นั้นถูกเขียนไว้ในการตั้งค่าแล้ว ให้เปลี่ยน webhook นั้นในแชตด้วย"
         },
         "no_channel": {
             "title": "ไม่พบ Channel",

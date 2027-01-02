@@ -102,7 +102,16 @@ vi.mock('@grantgate/core', async (original) =>
 const configured = (mode: 'app' | 'webhook' = 'app') =>
     publish({
         project: { defaultChannel: 'releases' },
-        channels: [{ id: 'releases', kind: 'google_chat', connection, target: 'spaces/AAA', mode }]
+        // A webhook channel's target names the secret that holds its URL.
+        channels: [
+            {
+                id: 'releases',
+                kind: 'google_chat',
+                connection,
+                target: mode === 'webhook' ? 'ROOM_HOOK' : 'spaces/AAA',
+                mode
+            }
+        ]
     })
 
 beforeEach(async () => {
@@ -328,7 +337,7 @@ describe('a run that waits for approval', () => {
             }
         })
 
-        expect(asked).toEqual([mode === 'webhook' ? { projectId, name: 'spaces/AAA' } : undefined])
+        expect(asked).toEqual([mode === 'webhook' ? { projectId, name: 'ROOM_HOOK' } : undefined])
     })
 
     it.each([
@@ -1809,7 +1818,7 @@ describe('a run card job', () => {
             await jobs.idle()
 
             const row = (await store.listJobs()).find((each) => each.id === id)
-            expect(row?.lastError?.message).toContain('Channel releases has an address written as its target')
+            expect(row?.lastError?.message).toContain('Channel releases has a URL written as its target')
             expect(sent).toEqual([])
             expect(JSON.stringify(row) + captured.text()).not.toMatch(/k-31|t-31/)
         }

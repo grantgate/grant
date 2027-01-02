@@ -11,10 +11,9 @@
 // meanwhile, and waits longer for each limit in a row that names no time.
 
 import { createHash } from 'node:crypto'
-import { type Channel, connectionRefusal } from '@grantgate/config-model'
+import { type Channel, connectionRefusal, type TargetFault, targetFault } from '@grantgate/config-model'
 import {
     ConnectorError,
-    holdsAddress,
     type MessageRef,
     type Notifier,
     type NotifierManifest,
@@ -148,7 +147,7 @@ export interface CardDeliveryOptions {
 /** A channel's notifier, or the first thing that keeps the channel from getting a card now. */
 export type Reached =
     | { ok: true; connection: ConnectionRow; card: CardNotifier }
-    | { ok: false; why: 'address' | 'no_connection' | 'connection_gone' | 'connection_off' | 'not_allowed' }
+    | { ok: false; why: TargetFault | 'no_connection' | 'connection_gone' | 'connection_off' | 'not_allowed' }
     | { ok: false; why: 'cannot_post'; kind: string }
     | { ok: false; why: 'other_platform'; platform: string }
     | { ok: false; why: 'held'; left: number }
@@ -169,8 +168,9 @@ export async function channelReach(
     channel: Channel,
     signal: AbortSignal
 ): Promise<Reached> {
-    // Before anything is read or asked: what would say why a send of it failed quotes the target.
-    if (holdsAddress(channel.target)) return { ok: false, why: 'address' }
+    // Before anything is read or asked: a target the channel does not take may be a credential.
+    const fault = targetFault(channel)
+    if (fault) return { ok: false, why: fault }
     if (!channel.connection) return { ok: false, why: 'no_connection' }
 
     const connection = await store.getConnection(scope, channel.connection)
@@ -361,10 +361,20 @@ export function cardDelivery(options: CardDeliveryOptions) {
         if (reached.ok) return reached
 
         switch (reached.why) {
-            case 'address':
+            case 'url':
                 throw new PermanentJobError(
                     'channel_unsupported',
-                    `Channel ${channel.id} has an address written as its target, so nothing is sent to it. Replace it with the name of the secret that holds the webhook URL, or with the space. The address is written in the configuration, so replace that webhook in the chat too.`
+                    `Channel ${channel.id} has a URL written as its target, so nothing is sent to it. Replace it with the name of the secret that holds the webhook URL, or with the space. The URL is written in the configuration, so replace that webhook in the chat too.`
+                )
+            case 'secret':
+                throw new PermanentJobError(
+                    'channel_unsupported',
+                    `The target of channel ${channel.id} is not the name of a secret, so nothing is sent to it. Write the name of the secret that holds the webhook URL, such as RELEASE_HOOK_URL, and publish.`
+                )
+            case 'space':
+                throw new PermanentJobError(
+                    'channel_unsupported',
+                    `The target of channel ${channel.id} is not a Google Chat space name, so nothing is sent to it. Write one such as spaces/AAAA, and publish.`
                 )
             case 'no_connection':
                 throw new PermanentJobError(

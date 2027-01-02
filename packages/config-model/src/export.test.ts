@@ -120,6 +120,33 @@ describe('readExport', () => {
         ])
     })
 
+    it.each([
+        ['default', { default: 'https://hooks.acme.test/x?token=t-31' }],
+        ['example', { example: 'https://hooks.acme.test/x?token=t-31' }],
+        ['options', { options: ['spaces/AAAA', 'token=t-31'], default: 'spaces/BBBB' }]
+    ])('refuses a URL in the %s of what fills a channel’s target, and shows it nowhere', (_, held) => {
+        const export_ = templated() as Record<string, any>
+        export_.placeholders.RELEASE_SPACE = { type: 'value', description: 'Chat space', ...held }
+
+        const read = readExport(export_)
+
+        expect(codes(read.issues)).toEqual(['CFG-611 placeholders.RELEASE_SPACE'])
+        expect(JSON.stringify([read.issues, read.placeholders])).not.toContain('t-31')
+        expect(bindExport(read, {}).issues).toMatchObject([{ code: 'CFG-611' }])
+    })
+
+    it('leaves a URL that fills anything else as it is', () => {
+        const export_ = templated() as Record<string, any>
+        export_.placeholders.REGION = { type: 'value', default: 'https://acme.test/?region=ap' }
+
+        const read = readExport(export_)
+
+        expect(read.issues).toEqual([])
+        expect(read.placeholders.find((each) => each.name === 'REGION')?.declaration).toMatchObject({
+            default: 'https://acme.test/?region=ap'
+        })
+    })
+
     // A header's name may be a token pasted where it belongs, and an import's check is shown and passed on.
     it('names no header a placeholder stands in', () => {
         const document = cloneJson(minimal) as Record<string, any>

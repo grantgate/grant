@@ -324,6 +324,30 @@ describe('buildExport', () => {
         expect(bindExport(read, { CHANNEL_DIRECT_TARGET: 'DIRECT_HOOK_URL' }).issues).toEqual([])
     })
 
+    it.each([
+        ['a webhook URL', 'https://chat.googleapis.com/v1/spaces/AAA/messages?key=k-31&token=t-31'],
+        ['the URL encoded', 'https%3A%2F%2Fchat.googleapis.com%2Fv1%3Ftoken%3Dt-31'],
+        ['a token alone', 'AbC-t-31_k-31']
+    ])('never lets %s written as an app channel’s target out, chosen or not', (_, written) => {
+        const built = buildExport(
+            published((document) => {
+                document.channels[0].target = written
+            }),
+            options
+        )
+
+        expect(JSON.stringify(built)).not.toMatch(/k-31|t-31/)
+        expect(built.document.channels[0]?.target).toBe('${CHANNEL_RELEASES_TARGET}')
+        // Not a webhook channel's: what is asked of whoever imports is the space.
+        expect(built.placeholders.CHANNEL_RELEASES_TARGET).toEqual({
+            type: 'value',
+            description: 'Where channel Releases (google_chat) posts',
+            multiple: false,
+            optional: false
+        })
+        expect(readExport(JSON.parse(JSON.stringify(built)), { grantVersion: '0.1.0' }).issues).toEqual([])
+    })
+
     it('reads a webhook target that is a placeholder as a secret’s name still to be given', () => {
         expect(targetIsSecretName({ kind: 'webhook', target: '${CHANNEL_DIRECT_TARGET}' })).toBe(true)
         expect(targetIsSecretName({ kind: 'webhook', target: 'RELEASE_HOOK_URL' })).toBe(true)

@@ -5,6 +5,7 @@
 import {
     type ConnectorContext,
     ConnectorError,
+    GOOGLE_CHAT_SPACE,
     parseRetryAfter,
     said,
     type Words
@@ -17,7 +18,7 @@ const TOKEN_TTL_SECONDS = 55 * 60
 const ASSERTION_TTL_SECONDS = 3600
 
 /** `spaces/AAAA`, the only shape a space name has. */
-export const SPACE = /^spaces\/[A-Za-z0-9_-]+$/
+export const SPACE = GOOGLE_CHAT_SPACE
 /** `spaces/AAAA/messages/BBBB.CCCC`. */
 export const MESSAGE = /^spaces\/[A-Za-z0-9_-]+\/messages\/[A-Za-z0-9_.-]+$/
 

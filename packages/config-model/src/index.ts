@@ -57,7 +57,6 @@ export {
     type PlaceholderUse,
     placeholderSchema,
     placeholderSlot,
-    postsToWebhook,
     REPO_EXECUTORS,
     type ReadExport,
     readExport,
@@ -170,3 +169,12 @@ export {
     type Rule,
     SCHEMA_VERSION
 } from './schema.ts'
+export {
+    GOOGLE_CHAT_SPACE,
+    postsToWebhook,
+    type TargetCheck,
+    type TargetFault,
+    targetFault,
+    targetIssues
+} from './target.ts'
+export { holdsUrl } from './url.ts'

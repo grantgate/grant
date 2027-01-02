@@ -12,6 +12,8 @@ import { type ParseResult, parseConfig, toIssues } from './parse.ts'
 import { cfg, FORBIDDEN_KEYS, iconName, label, line, PLACEHOLDER, text, VAR_NAME } from './primitives.ts'
 import type { OrgConnection } from './references.ts'
 import { EXECUTOR_CONFIG_KEYS, LIMITS } from './schema.ts'
+import { postsToWebhook } from './target.ts'
+import { holdsUrl } from './url.ts'
 
 export const EXPORT_VERSION = 1
 export const EXPORT_KINDS = ['grant.project', 'grant.template'] as const
@@ -202,17 +204,6 @@ const SLOTS: ReadonlyArray<readonly [PlaceholderSlot, Shape]> = [
 ]
 
 type ChannelLike = { kind: string; mode?: string | undefined; target: string }
-
-/**
- * A channel that posts to an incoming-webhook URL: a `webhook` channel, or any other in webhook mode but
- * email, whose target is its addresses in any mode (03 §10.2, the connector SDK's ChannelTarget).
- */
-// A channel without a `mode` takes its connection's (03 §10.1). Until connections are stored (S4), no
-// connection says it is webhook-only and none defaults to webhook mode, so `mode` decides; when one can,
-// this must read the mode it gives too.
-export function postsToWebhook(channel: Omit<ChannelLike, 'target'>) {
-    return channel.kind === 'webhook' || (channel.mode === 'webhook' && channel.kind !== 'email')
-}
 
 /**
  * A webhook channel whose target names the secret holding its URL, as it should: shaped as a secret's name.
@@ -612,11 +603,33 @@ export function readExport(input: unknown, options: { grantVersion?: string } = 
 
     issues.push(...problems)
 
+    const targets = new Set(uses.filter((use) => use.slot === 'channel_target').map((use) => use.name))
+
+    /** Placeholders that fill a target and hold a URL in the file itself: what they hold is shown to no one. */
+    const withUrls = new Set<string>()
+
     for (const [name, declaration] of Object.entries(envelope.placeholders)) {
+        // What a channel's target is filled from is shown to whoever imports: never a URL.
+        const url =
+            declaration.type === 'value' &&
+            targets.has(name) &&
+            [declaration.default, declaration.example, ...(declaration.options ?? [])].some(
+                (each) => each !== undefined && holdsUrl(each)
+            )
         const wrong =
-            declaration.type === 'value' && declaration.default !== undefined
+            declaration.type === 'value' && declaration.default !== undefined && !url
                 ? misfit(name, declaration, declaration.default)
                 : null
+
+        if (url) {
+            withUrls.add(name)
+            const why = said('CFG-611.placeholder', {
+                params: { name },
+                message: `Placeholder \`${name}\` fills a channel’s target, and its default, example or options hold a URL. Take the URL out, and replace that webhook in the chat if the file has been shared.`
+            })
+
+            issues.push(at('CFG-611', ['placeholders', name], why, { name }))
+        }
 
         if (wrong) {
             const lead = said('CFG-608.default', { message: 'The default does not fit:' })
@@ -644,7 +657,10 @@ export function readExport(input: unknown, options: { grantVersion?: string } = 
         parsed,
         placeholders: Object.entries(envelope.placeholders).map(([name, declaration]) => ({
             name,
-            declaration,
+            declaration:
+                declaration.type === 'value' && withUrls.has(name)
+                    ? { ...declaration, default: undefined, example: undefined, options: undefined }
+                    : declaration,
             uses: used.get(name) ?? []
         })),
         issues: issues.map(unnamed)

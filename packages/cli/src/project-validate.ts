@@ -8,6 +8,7 @@ import {
     parseConfig,
     readExport,
     schemaWords,
+    targetIssues,
     validateReferences
 } from '@grantgate/config-model'
 
@@ -90,10 +91,14 @@ export async function validateProjectFile(
         const parsed = exported ? exported.parsed : parseConfig(raw)
         issues = [...(exported?.issues ?? parsed?.issues ?? [])]
         if (parsed?.config) {
-            for (const issue of validateReferences(parsed.config, {
-                requireBound: !isExport,
-                allowLegacyFreezeCron: isExport
-            })) {
+            for (const issue of [
+                ...validateReferences(parsed.config, {
+                    requireBound: !isExport,
+                    allowLegacyFreezeCron: isExport
+                }),
+                // A URL in a project file is a credential in it; a file being moved is refused any wrong shape.
+                ...targetIssues(parsed.config, { refuse: isExport })
+            ]) {
                 issues.push(exported ? { ...issue, pointer: ['document', ...issue.pointer] } : issue)
             }
         }

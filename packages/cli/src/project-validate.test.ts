@@ -64,6 +64,44 @@ async function validate(args = [path]) {
 }
 
 describe('grant project validate', () => {
+    const posting = (target: string) => ({
+        ...document,
+        channels: [
+            {
+                id: 'team',
+                kind: 'google_chat',
+                connection: '00000000-0000-7000-8000-000000000001',
+                target
+            }
+        ]
+    })
+
+    it.each([
+        ['a plain file', posting('https://chat.example.test/hook?token=t-31'), '$'],
+        ['an export', { ...exported, document: posting('spaces/A?token=t-31') }, '$.document']
+    ])('refuses a URL written as a channel’s target in %s, quoting nothing', async (_, value, root) => {
+        await writeFile(path, JSON.stringify(value))
+
+        const result = await validate()
+
+        expect(result).toMatchObject({ code: 1, out: '' })
+        expect(result.err).toContain(`error CFG-611 at ${root}.channels[0].target`)
+        expect(result.err).not.toContain('t-31')
+    })
+
+    it('warns of a target of the wrong shape in a plain file, and refuses it in an export', async () => {
+        await writeFile(path, JSON.stringify(posting('AbC-t-31')))
+        const plain = await validate()
+        await writeFile(path, JSON.stringify({ ...exported, document: posting('AbC-t-31') }))
+        const transferred = await validate()
+
+        expect(plain.code).toBe(0)
+        expect(plain.err).toContain('warning CFG-721 at $.channels[0].target')
+        expect(transferred.code).toBe(1)
+        expect(transferred.err).toContain('error CFG-611 at $.document.channels[0].target')
+        expect(plain.err + transferred.err).not.toContain('t-31')
+    })
+
     it.each([document, exported])('checks local project files without credentials', async (value) => {
         await writeFile(path, JSON.stringify(value))
         expect(await validate()).toMatchObject({

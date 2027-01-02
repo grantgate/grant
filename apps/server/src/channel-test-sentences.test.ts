@@ -8,7 +8,9 @@ const channel = { id: 'releases', kind: 'google_chat' as const, target: 'spaces/
 
 describe('why a channel cannot get a test card', () => {
     it.each([
-        { why: 'address' as const },
+        { why: 'url' as const },
+        { why: 'secret' as const },
+        { why: 'space' as const },
         { why: 'no_connection' as const },
         { why: 'connection_gone' as const },
         { why: 'connection_off' as const },
@@ -23,9 +25,9 @@ describe('why a channel cannot get a test card', () => {
         expect(untold(text)).toEqual([])
     })
 
-    it('quotes no address written as the target', () => {
+    it('quotes no URL written as the target', () => {
         const url = 'https://chat.googleapis.com/v1/spaces/A/messages?key=k-31&token=t-31'
-        const text = unreachable({ ...channel, target: url }, { ok: false, why: 'address' })
+        const text = unreachable({ ...channel, target: url }, { ok: false, why: 'url' })
 
         expect(JSON.stringify(text)).not.toMatch(/k-31|t-31|chat\.googleapis/)
     })

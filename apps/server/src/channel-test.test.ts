@@ -535,12 +535,26 @@ describe('what refuses a test before anything is sent', () => {
             const { http, body } = await test()
 
             expect([http, body.code, untold(body)]).toEqual([409, 'channel.unavailable', []])
-            expect(body.words).toMatchObject({ id: 'channel_test.address' })
+            expect(body.words).toMatchObject({ id: 'channel_test.url' })
             expect([requests, events]).toEqual([0, []])
             const told = JSON.stringify(body) + logged.join()
             for (const secret of secretsOfHook()) expect(told).not.toContain(secret)
         }
     )
+
+    it.each([
+        ['app', 'HOOK_t31', 'space'],
+        ['webhook', 'spaces/t31', 'secret']
+    ])('is a target of the wrong shape for the %s mode', async (mode, target, why) => {
+        await draft({ channels: [room('releases', { mode, target })] })
+
+        const { http, body } = await test()
+
+        expect([http, body.code, untold(body)]).toEqual([409, 'channel.unavailable', []])
+        expect(body.words).toMatchObject({ id: `channel_test.${why}` })
+        expect([spaces(), events]).toEqual([[], []])
+        expect(JSON.stringify(body) + logged.join()).not.toContain('t31')
+    })
 
     it('is a connection that is off', async () => {
         exec("UPDATE connection SET status = 'disabled' WHERE id = ?", connectionId)
