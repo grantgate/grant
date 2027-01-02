@@ -11,6 +11,7 @@ import { joinNames } from '../builder-words.ts'
 import { changed, defaultWritten, type Held, newChannel } from '../channel-edits.ts'
 import {
     byWebhook,
+    CUT_OFF,
     channelItems,
     connectionOf,
     hearsOf,
@@ -26,11 +27,24 @@ import { ErrorNote } from '../ui.tsx'
 import { ChannelForm } from './channel-form.tsx'
 import { RemoveChannel } from './channel-remove.tsx'
 import { ChannelRoutes } from './channel-routes.tsx'
+import { type Addresses, ChannelTest } from './channel-test.tsx'
 import { type Builder, useBuilder } from './configure.tsx'
 import { Labelled } from './labelled.tsx'
 import { useFocusNext } from './order-buttons.tsx'
 import { Problems } from './problems.tsx'
 import { RouteTrial } from './route-trial.tsx'
+import { secretsKey } from './secret-values.tsx'
+
+/** Where webhook channels post, as the Secrets page knows it: asked only where a test may be offered. */
+function useAddresses({ client, organization, project }: Builder, wanted: boolean): Addresses {
+    const values = useQuery({
+        queryKey: secretsKey(organization, project),
+        queryFn: () => client.projectSecrets(project),
+        enabled: wanted
+    })
+
+    return { data: values.data, reading: wanted && values.isPending }
+}
 
 /** The organization's connections, and which kinds of them this server posts cards with. */
 function useSenders({ client, organization, project }: Builder) {
@@ -86,6 +100,14 @@ export function ProjectChannels() {
         return edit(['channels', { key: open as string }], changed(changing, opened, held, before), 'choice')
     }
     const doomed = items.find((each) => keyOf(each) === removing)
+    // A test card is for who configures the project; nothing is sent of one that is archived.
+    const tests = canConfigure && !builder.archived
+    const addresses = useAddresses(builder, tests && !builder.stopped && items.some(byWebhook))
+    // Not offered where the row says the channel cannot be sent to.
+    const testable = (channel: Item) =>
+        known.connections &&
+        known.senders &&
+        !CUT_OFF.includes(reachOf(channel, known.connections, known.senders))
     const remove = (key: string) => {
         const at = items.findIndex((each) => keyOf(each) === key)
         // The remove button that is in its place then, or in the last one's; the heading where none is left.
@@ -156,7 +178,7 @@ export function ProjectChannels() {
                                 <th scope="col">{t('channels.column.target')}</th>
                                 <th scope="col">{t('channels.column.connection')}</th>
                                 <th scope="col">{t('channels.column.hears')}</th>
-                                {canEdit && (
+                                {(canEdit || tests) && (
                                     <th scope="col">
                                         <span className="sr-only">{t('channels.column.do')}</span>
                                     </th>
@@ -166,32 +188,45 @@ export function ProjectChannels() {
                         <tbody>
                             {items.map((channel) => (
                                 <Row key={keyOf(channel)} builder={builder} channel={channel} known={known}>
-                                    {canEdit && (
+                                    {(canEdit || tests) && (
                                         <td className="ledger__end">
-                                            <Button
-                                                variant="quiet"
-                                                size="s"
-                                                className="edits"
-                                                disabled={!known.connections || !known.senders}
-                                                aria-label={t('channels.changeNamed', {
-                                                    name: called(channel)
-                                                })}
-                                                onClick={() => setOpen(keyOf(channel) as string)}
-                                            >
-                                                {t('channels.change')}
-                                            </Button>
-                                            <Button
-                                                variant="quiet"
-                                                size="s"
-                                                className="edits"
-                                                data-remove
-                                                aria-label={t('channels.removeNamed', {
-                                                    name: called(channel)
-                                                })}
-                                                onClick={() => setRemoving(keyOf(channel) as string)}
-                                            >
-                                                {t('channels.removeButton')}
-                                            </Button>
+                                            {canEdit && (
+                                                <>
+                                                    <Button
+                                                        variant="quiet"
+                                                        size="s"
+                                                        className="edits"
+                                                        disabled={!known.connections || !known.senders}
+                                                        aria-label={t('channels.changeNamed', {
+                                                            name: called(channel)
+                                                        })}
+                                                        onClick={() => setOpen(keyOf(channel) as string)}
+                                                    >
+                                                        {t('channels.change')}
+                                                    </Button>
+                                                    <Button
+                                                        variant="quiet"
+                                                        size="s"
+                                                        className="edits"
+                                                        data-remove
+                                                        aria-label={t('channels.removeNamed', {
+                                                            name: called(channel)
+                                                        })}
+                                                        onClick={() => setRemoving(keyOf(channel) as string)}
+                                                    >
+                                                        {t('channels.removeButton')}
+                                                    </Button>
+                                                </>
+                                            )}
+                                            {tests && testable(channel) && (
+                                                <ChannelTest
+                                                    builder={builder}
+                                                    channel={channel}
+                                                    name={called(channel)}
+                                                    connectionId={textOf(channel.connection)}
+                                                    addresses={addresses}
+                                                />
+                                            )}
                                         </td>
                                     )}
                                 </Row>

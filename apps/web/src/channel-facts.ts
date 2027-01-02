@@ -59,6 +59,12 @@ export type Reach =
     | 'failing'
     | 'unchecked'
 
+/** A secret every Google Chat connection has, which is no webhook's URL. */
+export const KEY_SECRET = 'SERVICE_ACCOUNT_KEY'
+
+/** The reasons a card cannot get to a channel at all. */
+export const CUT_OFF: readonly Reach[] = ['unsent', 'none', 'gone', 'off', 'not_allowed', 'other']
+
 export function reachOf(
     channel: Item,
     connections: readonly (ConnectionSummary & Pick<ConnectionView, 'projectMayUse'>)[],

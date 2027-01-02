@@ -47,7 +47,7 @@ export default defineConfig({
                     label: 'Connectors',
                     items: ['connections', 'connectors/github', 'connectors/google-chat', 'connectors/http']
                 },
-                { label: 'Chat', items: ['run-cards'] },
+                { label: 'Chat', items: ['run-cards', 'test-card'] },
                 { label: 'Moving to Grant', items: ['older-release-route'] }
             ]
         }),

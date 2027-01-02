@@ -143,6 +143,7 @@ const builder = (): Builder =>
         canConfigure: true,
         issues: [],
         edit: () => undefined,
+        flush: async () => true,
         setUnfinished: () => {},
         drops: 0
     }) as Builder

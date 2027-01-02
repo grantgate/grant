@@ -10,7 +10,7 @@ import { type FormEvent, type MouseEvent, useId, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { ConnectionView } from '../api.ts'
 import { type Held, heldOf, type Mode, targetProblem } from '../channel-edits.ts'
-import { connectionOf } from '../channel-facts.ts'
+import { connectionOf, KEY_SECRET } from '../channel-facts.ts'
 import { choiceHelp, choiceName, shut } from '../connection-choice.ts'
 import { Dialog } from '../dialog.tsx'
 import type { Located } from '../draft-issues.ts'
@@ -23,9 +23,6 @@ import { Problems } from './problems.tsx'
 import { secretsKey } from './secret-values.tsx'
 import { TimeZone } from './time-zone.tsx'
 import { Ways } from './ways.tsx'
-
-/** A secret every Google Chat connection has, which is no webhook's URL. */
-const KEY_SECRET = 'SERVICE_ACCOUNT_KEY'
 
 export function ChannelForm({
     channel,

@@ -537,6 +537,15 @@ export interface ProjectSecretConnection {
     change?: SecretChange
 }
 
+/** What became of a test card; `words` name `message` and `hint`. */
+export interface ChannelTested {
+    outcome: 'sent' | 'failed' | 'unknown'
+    message: string
+    hint?: string
+    words?: Words | Joined
+    retryAfterSeconds?: number
+}
+
 export interface ProjectSecretsView {
     items: ProjectSecretValue[]
     connections: ProjectSecretConnection[]
@@ -1741,6 +1750,12 @@ export function createApi(fetcher: Fetch = (input, init) => fetch(input, init)) 
                 releaseTypes,
                 ...(sample && { sample })
             }),
+        /** One test card to a channel as it is saved, and what became of it. */
+        testChannel: (project: string, channel: string) =>
+            post<ChannelTested>(
+                `${API_BASE_PATH}/projects/${encodeURIComponent(project)}/channels/${encodeURIComponent(channel)}/test`,
+                {}
+            ),
         /** Where an event picked by hand would go by the routes of a document. Nothing is posted. */
         testRoutes: (
             project: string,

@@ -17,7 +17,9 @@ export interface State {
     /** A member of a second organization too. */
     second?: boolean
     /** Of the webhook URL a channel posts to: nobody keeps one, or a builder is looking. */
-    hook?: 'unkept' | 'builder'
+    hook?: 'unkept' | 'builder' | 'unkept_builder'
+    /** Of a channel's test card: what is answered, or a channel that has moved since it was published. */
+    test?: 'sent' | 'failed' | 'unknown' | 'held' | 'moved'
 }
 
 /** A problem in place of an answer, as the server refuses one. */

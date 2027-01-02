@@ -15,6 +15,8 @@ A channel gets news in three ways:
 
 With none of these nothing is posted there.
 
+**Send a test card**, on a channel’s row, posts one card to it as the saved draft has it, so that you see cards arrive before a release does. Where the project has a protected environment, publish a change of where a channel posts before testing it. Where Grant cannot tell whether the card arrived, look in the chat before you send another.
+
 A connection limited to other projects cannot be chosen, and no card goes through it.
 
 **Example:** a channel "Releases" for the whole team, as the default, and a channel "On call" that the rollback action notifies.

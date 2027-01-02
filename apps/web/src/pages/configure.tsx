@@ -56,6 +56,8 @@ export interface Builder {
     /** Of the server's last check while nothing changed since it, else of the browser's. */
     issues: Located[]
     edit: DraftSaver['edit']
+    /** Saves what waits now; false where that cannot be done for the time being. */
+    flush: DraftSaver['flush']
     /** Why something on the page is not in the draft, such as a row not filled in; undefined once all is. */
     setUnfinished: (why: UnfinishedWord | undefined) => void
     /** How often what was not saved has been dropped: what a page holds of its own starts over then. */
@@ -337,6 +339,7 @@ function Live({
             : { draft: stored.draft !== null, version: String(versionOf(stored)) },
         issues,
         edit: (...change) => saver.edit(...change),
+        flush: saver.flush,
         setUnfinished,
         drops
     }
