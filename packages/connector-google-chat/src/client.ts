@@ -188,7 +188,9 @@ export class ChatClient {
                 },
                 ...(options.body !== undefined && { body: JSON.stringify(options.body) }),
                 operation: options.operation,
-                signal: this.#ctx.signal
+                signal: this.#ctx.signal,
+                // A post sent on as a GET would answer 200 with nothing posted: a redirect is a failure.
+                followRedirects: 0
             })
         // Signing in is not the call: whatever went wrong there, the call itself was never sent, so a caller
         // deciding whether the message may already be there is not misled by the sign-in's own outcome.

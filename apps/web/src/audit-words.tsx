@@ -34,7 +34,8 @@ export const AUDIT_GROUPS: ReadonlyArray<{
             'config.revision.published',
             'config.revision.withdrawn',
             'config.revision.discarded',
-            'config.revision.restored'
+            'config.revision.restored',
+            'channel.tested'
         ]
     },
     {
@@ -103,6 +104,7 @@ export const AUDIT_SENTENCE_KEYS = {
     'connection.deleted': 'sentence.connectionDeleted',
     'secret.written': 'sentence.secretWritten',
     'secret.deleted': 'sentence.secretDeleted',
+    'channel.tested': 'sentence.channelTested',
     'token.created': 'sentence.tokenCreated',
     'token.revoked': 'sentence.tokenRevoked',
     'legacy_shim.settings_saved': 'sentence.legacySettingsSaved',
@@ -143,6 +145,7 @@ export const AUDIT_ACTION_LABELS = {
     'connection.deleted': 'actions.connectionDeleted',
     'secret.written': 'actions.secretWritten',
     'secret.deleted': 'actions.secretDeleted',
+    'channel.tested': 'actions.channelTested',
     'token.created': 'actions.tokenCreated',
     'token.revoked': 'actions.tokenRevoked',
     'legacy_shim.settings_saved': 'actions.legacySettingsSaved',
@@ -340,6 +343,9 @@ export function subjectName(item: AuditItem, t: AuditT): ReactNode {
             )
         case 'secret':
             return <SecretName item={item} t={t} />
+        // Known by its id alone: a channel is part of a configuration, and may since be gone from it.
+        case 'channel':
+            return <>{subject.id}</>
         case 'run': {
             const number = runNumber(item)
             return number === undefined ? (
@@ -487,6 +493,10 @@ export function rolesNode(roles: unknown, t: AuditT): ReactNode {
     )
 }
 
+/** What became of a test card, in words; not known where the row does not say. */
+export const testOutcome = (outcome: unknown, t: AuditT) =>
+    t(outcome === 'sent' || outcome === 'failed' ? `testOutcome.${outcome}` : 'testOutcome.unknown')
+
 /** An organization role, or the several names a stored role holds, as one list. */
 export function orgRoleNode(role: unknown, t: AuditT): ReactNode {
     const written = Array.isArray(role)
@@ -590,6 +600,9 @@ export function AuditSentence({
         case 'secret.written':
         case 'secret.deleted':
             values = { actor, secret: <SecretName item={item} t={t} /> }
+            break
+        case 'channel.tested':
+            values = { actor, channel: subjectName(item, t), outcome: testOutcome(item.payload.outcome, t) }
             break
         case 'token.created':
         case 'token.revoked':
