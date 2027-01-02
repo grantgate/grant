@@ -24,6 +24,7 @@ import {
     parseConfig,
     projectConfig,
     SCHEMA_VERSION,
+    targetIssues,
     walkJson
 } from '@grantgate/config-model'
 import {
@@ -1352,6 +1353,26 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
         const now = options.clock.now()
         const current = await store.getOpenRevision(project.id)
 
+        /** Refuses a target this save newly writes: once stored, its token is in the system. */
+        const targetRefused = async () => {
+            if (targetIssues(document, { refuse: true }).length === 0) return
+            const published = project.publishedRevisionId ? await store.getPublished(project.id) : undefined
+            // What the caller can read already stands: else a project that has one could save nothing.
+            const standing = [current?.document, published?.document]
+            const errors = targetIssues(document, { refuse: true, standing })
+            if (errors.length === 0) return
+
+            return problem(c, {
+                status: 422,
+                code: 'config.target_refused',
+                ...said('config.target_refused', {
+                    title: 'A target cannot be saved',
+                    detail: 'Nothing was saved. Write the target of each channel listed in errors as its entry says, then save again.'
+                }),
+                errors
+            })
+        }
+
         if (current) {
             const refused = await precondition(c, access.orgId, current)
 
@@ -1367,6 +1388,9 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
                     detail: 'The draft was submitted for approval and cannot change until it is approved or rejected.'
                 })
             }
+
+            const unfit = await targetRefused()
+            if (unfit) return unfit
 
             const saved = await store.saveDraft({
                 id: current.id,
@@ -1404,6 +1428,9 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
         if ((base?.toLowerCase() ?? null) !== project.publishedRevisionId) {
             return rebaseRequired(c)
         }
+
+        const unfit = await targetRefused()
+        if (unfit) return unfit
 
         const opened = await store.openDraft({
             id: options.ids.next(),

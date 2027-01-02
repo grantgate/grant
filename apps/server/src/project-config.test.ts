@@ -6,7 +6,14 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { SESSION } from '@grantgate/auth'
-import { documentHash, SCHEMA_VERSION } from '@grantgate/config-model'
+import {
+    diffConfig,
+    documentHash,
+    parseConfig,
+    projectConfig,
+    SCHEMA_VERSION,
+    summarizeChanges
+} from '@grantgate/config-model'
 import { uuidv7Generator } from '@grantgate/core'
 import { openSqlite, type RevisionRow, type Store } from '@grantgate/db'
 import { untold } from '@grantgate/words/testing'
@@ -4616,6 +4623,273 @@ describe('projects and their configuration over HTTP', () => {
 
                 expect(await codeOf(await publish(owner, await tagOf(owner)))).toBe('config.invalid')
             })
+        })
+    })
+
+    describe('a URL written as a channel’s target', () => {
+        const URL_ = 'https://chat.googleapis.com/v1/spaces/A/messages?key=k-31&token=t-31'
+        const SECRETS = /k-31|t-31/
+        const chat = ids.next()
+
+        /** The connection the channels post through, once the organization is there. */
+        const connect = () =>
+            store.createConnection({
+                id: chat,
+                orgId: org,
+                kind: 'google_chat',
+                name: 'Chat',
+                config: {},
+                connectorVersion: '0.0.0',
+                createdBy: ids.next(),
+                now,
+                secrets: []
+            })
+        const project = async (who: Who) => {
+            const made = (await (await create(who)).json()) as { id: string }
+            await connect()
+
+            return made.id
+        }
+
+        /** A document whose channels have these targets, with ids `c0`, `c1` and so on. */
+        const posting = (...channels: Array<[target: string, mode?: 'webhook']>) =>
+            documentOf('web', (document) => {
+                document.channels = channels.map(([target, mode], at) => ({
+                    id: `c${at}`,
+                    kind: 'google_chat',
+                    connection: chat,
+                    target,
+                    ...(mode && { mode })
+                }))
+            })
+
+        interface Refusal {
+            code: string
+            errors: Array<{ code: string; path: string; pointer: unknown[]; words: { id: string } }>
+        }
+
+        /** A project whose published configuration has the URL already, as one written before this. */
+        async function publishedWithOne(who: Who & { id: string }) {
+            const projectId = await project(who)
+            await write(who, documentOf())
+            const draft = (await store.getOpenRevision(projectId)) as RevisionRow
+            const document = posting([URL_])
+
+            await store.saveDraft({
+                id: draft.id,
+                document,
+                schemaVersion: SCHEMA_VERSION,
+                expectedVersion: draft.draftVersion,
+                editorId: who.id,
+                now
+            })
+            const config = parseConfig(document).config as NonNullable<
+                ReturnType<typeof parseConfig>['config']
+            >
+            const done = await store.publish({
+                id: draft.id,
+                expectedStatus: 'draft',
+                expectedVersion: draft.draftVersion + 1,
+                document: config,
+                documentHash: await documentHash(config),
+                schemaVersion: SCHEMA_VERSION,
+                changeSummary: summarizeChanges(diffConfig({}, config), undefined, config),
+                projections: projectConfig(config),
+                project: { slug: 'web', name: 'Web', icon: null, color: null, description: null },
+                publishedBy: who.id,
+                now
+            })
+            expect(done).toMatchObject({ published: true })
+
+            return { projectId, revisionId: draft.id }
+        }
+
+        it('is refused as a draft is opened and as one is saved, and nothing of it is stored', async () => {
+            const owner = person('owner')
+            const projectId = await project(owner)
+
+            const opened = await write(owner, posting([URL_]))
+
+            expect(opened.status).toBe(422)
+            const refusal = (await opened.json()) as Refusal
+            expect(refusal).toMatchObject({
+                code: 'config.target_refused',
+                errors: [{ code: 'CFG-611', path: 'channels[c0].target', words: { id: 'CFG-611.url' } }]
+            })
+            expect(refusal.errors[0]?.pointer).toEqual(['channels', 0, 'target'])
+            expect(JSON.stringify(refusal)).not.toMatch(SECRETS)
+            expect(await store.getOpenRevision(projectId)).toBeUndefined()
+
+            const clean = await write(owner, posting(['spaces/AAAA']))
+            expect(clean.status).toBe(201)
+            const saved = await write(owner, posting(['spaces/AAAA'], [URL_]), clean.headers.get('etag'))
+
+            expect([saved.status, await codeOf(saved)]).toEqual([422, 'config.target_refused'])
+            const draft = await store.getOpenRevision(projectId)
+            expect([draft?.draftVersion, JSON.stringify([draft, events])]).toEqual([
+                1,
+                expect.not.stringMatching(SECRETS)
+            ])
+        })
+
+        it('is refused in webhook mode too, and so is a token alone or a wrong shape', async () => {
+            const owner = person('owner')
+            await create(owner)
+
+            const response = await write(
+                owner,
+                posting([URL_, 'webhook'], ['AbC-t-31', 'webhook'], ['AbC-t-31'], [encodeURIComponent(URL_)])
+            )
+
+            expect(response.status).toBe(422)
+            const refusal = (await response.json()) as Refusal
+            expect(refusal.errors.map(({ words }) => words.id)).toEqual([
+                'CFG-611.url',
+                'CFG-611.secret',
+                'CFG-611.space',
+                'CFG-611.url'
+            ])
+            expect(JSON.stringify(refusal)).not.toMatch(SECRETS)
+        })
+
+        it.each([
+            ['a space with a blank after it', 'spaces/AAAA ', undefined],
+            ['a secret’s name with a blank before it', ' RELEASE_HOOK_URL', 'webhook']
+        ] as const)('saves %s, which is read without it', async (_, target, mode) => {
+            const owner = person('owner')
+            await project(owner)
+
+            const opened = await write(owner, posting([target, mode]))
+
+            expect(opened.status).toBe(201)
+            const saved = await write(owner, posting([target, mode]), opened.headers.get('etag'))
+            expect(saved.status).toBe(200)
+        })
+
+        it.each([
+            ['a list that holds one', [URL_], 'CFG-611.url'],
+            ['an object that holds one', { url: URL_ }, 'CFG-611.url'],
+            ['a number', 7, 'CFG-611.text']
+        ])('refuses a target that is not text but %s', async (_, target, id) => {
+            const owner = person('owner')
+            const projectId = await project(owner)
+
+            const response = await write(owner, { channels: [{ id: 'c0', kind: 'google_chat', target }] })
+
+            const refusal = (await response.json()) as Refusal
+            expect([response.status, refusal.errors[0]?.words.id]).toEqual([422, id])
+            expect(JSON.stringify(refusal)).not.toMatch(SECRETS)
+            expect(await store.getOpenRevision(projectId)).toBeUndefined()
+        })
+
+        it('reads channels written as an object, and repeats no URL that is a key or an id', async () => {
+            const owner = person('owner')
+            await create(owner)
+
+            const keyed = await write(owner, {
+                channels: { [URL_]: { kind: 'google_chat', target: URL_ } }
+            })
+            const named = await write(owner, { channels: [{ id: URL_, target: URL_ }] })
+
+            for (const [response, path] of [
+                [keyed, 'channels[0].target'],
+                [named, 'channels[0].target']
+            ] as const) {
+                const refusal = (await response.json()) as Refusal
+                expect([response.status, refusal.errors[0]?.path]).toEqual([422, path])
+                expect(JSON.stringify(refusal)).not.toMatch(SECRETS)
+            }
+        })
+
+        it('is looked for in a document of any shape', async () => {
+            const owner = person('owner')
+            await create(owner)
+
+            const half = await write(owner, { channels: [null, { target: URL_ }, 'x'] })
+
+            expect([half.status, await codeOf(half)]).toEqual([422, 'config.target_refused'])
+            expect((await write(owner, { channels: 'none yet' })).status).toBe(201)
+        })
+
+        it('stands where the published configuration has it on that channel, and nowhere else', async () => {
+            const owner = person('owner')
+            const { revisionId } = await publishedWithOne(owner)
+            const renamed = posting([URL_])
+            renamed.project.name = 'Renamed'
+
+            const opened = await write(owner, renamed, undefined, 'web', revisionId)
+
+            expect(opened.status).toBe(201)
+            const tag = opened.headers.get('etag')
+            for (const other of [posting(['spaces/AAAA'], [URL_]), posting([`${URL_}0`])]) {
+                const refused = await write(owner, other, tag)
+                expect([refused.status, await codeOf(refused)]).toEqual([422, 'config.target_refused'])
+            }
+        })
+
+        it('stands in the open draft that has it, once the published one no longer does', async () => {
+            const owner = person('owner')
+            const { revisionId } = await publishedWithOne(owner)
+            const opened = await write(owner, posting([URL_]), undefined, 'web', revisionId)
+
+            expect((await write(owner, posting([URL_]), opened.headers.get('etag'))).status).toBe(200)
+        })
+
+        it('is restored with an old revision, which publishing then refuses', async () => {
+            const owner = person('owner')
+            const { revisionId } = await publishedWithOne(owner)
+            const second = await published(owner, documentOf(), revisionId)
+
+            const restored = await call(owner, 'POST', `/web/config/revisions/${revisionId}/restore-draft`, {
+                baseRevisionId: second
+            })
+
+            expect(restored.status).toBe(201)
+            // The draft has it now, so it can be saved again, and mended.
+            const tag = await tagOf(owner)
+            expect((await write(owner, posting([URL_]), tag)).status).toBe(200)
+            const refused = await publish(owner, await tagOf(owner))
+            expect(refused.status).toBe(422)
+            const refusal = (await refused.json()) as Refusal
+            expect(refusal).toMatchObject({ code: 'config.invalid' })
+            expect(refusal.errors).toMatchObject([{ code: 'CFG-611', path: 'channels[c0].target' }])
+            expect(JSON.stringify(refusal)).not.toMatch(SECRETS)
+            expect((await write(owner, posting(['spaces/AAAA']), await tagOf(owner))).status).toBe(200)
+        })
+
+        it('is an error to a check of the configuration, and a wrong shape a warning', async () => {
+            const owner = person('owner')
+            await project(owner)
+            const check = async (document: unknown) =>
+                (await call(owner, 'POST', '/web/config/validate', { document })).json()
+
+            const url = await check(posting([URL_]))
+            expect(url).toMatchObject({ valid: false, errors: [{ code: 'CFG-611', severity: 'error' }] })
+            expect(JSON.stringify(url)).not.toMatch(SECRETS)
+
+            const shape = (await check(posting(['abc', 'webhook']))) as {
+                valid: boolean
+                warnings: Array<{ code: string }>
+            }
+            expect(shape.valid).toBe(true)
+            expect(shape.warnings.map(({ code }) => code)).toContain('CFG-721')
+        })
+
+        it('publishes with a wrong shape that is no URL, once its warning is acknowledged', async () => {
+            const owner = person('owner')
+            const projectId = await project(owner)
+            await write(owner, documentOf())
+            const draft = (await store.getOpenRevision(projectId)) as RevisionRow
+            await store.saveDraft({
+                id: draft.id,
+                document: posting(['abc', 'webhook']),
+                schemaVersion: SCHEMA_VERSION,
+                expectedVersion: draft.draftVersion,
+                editorId: owner.id,
+                now
+            })
+
+            expect((await publish(owner, await tagOf(owner))).status).toBe(200)
         })
     })
 })

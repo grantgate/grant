@@ -288,6 +288,7 @@ export const saveDraft: RouteDoc = {
     errors: merged(ifMatched, {
         404: ['not_found'],
         409: ['config.pending_approval', 'config.rebase_required'],
+        422: ['config.target_refused'],
         503: ['config.access_unavailable']
     }),
     refusalHeaders: [...changedTags, neededTag]

@@ -1058,6 +1058,7 @@ export const SAYINGS = {
     'config.connection_missing.publish': { fields: hinted, params: {} },
     'config.connection_missing.approve': { fields: hinted, params: {} },
     'config.invalid.publish': { fields: titled, params: { n: 'number' } },
+    'config.target_refused': { fields: titled, params: {} },
     'config.submitted.protected': { fields: ['detail'], params: {} },
     'config.submitted.publisher': { fields: ['detail'], params: {} },
     'project.slug_taken.publish': { fields: hinted, params: { slug: 'string' } },
