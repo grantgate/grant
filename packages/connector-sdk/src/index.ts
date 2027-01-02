@@ -32,5 +32,6 @@ export {
     type TransportResponse
 } from './egress/safe-fetch.ts'
 export * from './errors.ts'
+export { holdsAddress } from './target.ts'
 export { type Interpolation, templatePieces, textAround } from './template.ts'
 export * from './types.ts'

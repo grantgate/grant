@@ -511,6 +511,29 @@ describe('release cards', () => {
         ])
     })
 
+    it.each(['app', 'webhook'])(
+        'sends nothing to a %s channel with an address as its target, and quotes it nowhere',
+        async (mode) => {
+            await publish((document) => {
+                const address = 'https://chat.googleapis.com/v1/spaces/AAA/messages?key=k-31&token=t-31'
+                Object.assign(document.channels[0], { mode, target: address })
+            })
+            const asked: string[] = []
+
+            const { row, entries } = await runLogged(await announce(), {}, (connection) => {
+                asked.push(connection)
+                return notifierOf(connection)
+            })
+
+            expect(row.lastError).toMatchObject({ retryable: false })
+            expect(row.lastError?.message).toContain(
+                'releases: Channel releases has an address written as its target, so nothing is sent to it.'
+            )
+            expect(asked).toEqual([])
+            expect(JSON.stringify([row, entries])).not.toMatch(/k-31|t-31/)
+        }
+    )
+
     it('keeps a connector’s words, and logs by class a card it could not give back', async () => {
         await publish()
         const refused = new ConnectorError('unavailable', 'Google Chat is down.', {

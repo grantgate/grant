@@ -14,6 +14,7 @@ import { createHash } from 'node:crypto'
 import { type Channel, connectionRefusal } from '@grantgate/config-model'
 import {
     ConnectorError,
+    holdsAddress,
     type MessageRef,
     type Notifier,
     type NotifierManifest,
@@ -142,6 +143,63 @@ export interface CardDeliveryOptions {
         warn(fields: object, message: string): void
         info?(fields: object, message: string): void
     }
+}
+
+/** A channel's notifier, or the first thing that keeps the channel from getting a card now. */
+export type Reached =
+    | { ok: true; connection: ConnectionRow; card: CardNotifier }
+    | { ok: false; why: 'address' | 'no_connection' | 'connection_gone' | 'connection_off' | 'not_allowed' }
+    | { ok: false; why: 'cannot_post'; kind: string }
+    | { ok: false; why: 'other_platform'; platform: string }
+    | { ok: false; why: 'held'; left: number }
+
+/** Whether a channel can get a card: asked by the card jobs, and by a test of the channel. */
+export async function channelReach(
+    {
+        store,
+        notifierFor,
+        clock,
+        pace
+    }: Pick<CardDeliveryOptions, 'notifierFor' | 'clock'> & {
+        store: Pick<ConnectionStore, 'getConnection'>
+        pace: ChannelPace
+    },
+    scope: { orgId: string },
+    projectId: string,
+    channel: Channel,
+    signal: AbortSignal
+): Promise<Reached> {
+    // Before anything is read or asked: what would say why a send of it failed quotes the target.
+    if (holdsAddress(channel.target)) return { ok: false, why: 'address' }
+    if (!channel.connection) return { ok: false, why: 'no_connection' }
+
+    const connection = await store.getConnection(scope, channel.connection)
+
+    if (!connection) return { ok: false, why: 'connection_gone' }
+    if (connection.status === 'disabled') return { ok: false, why: 'connection_off' }
+
+    // A channel is of no environment, so only which projects may use the connection is asked.
+    if (connectionRefusal(connection, projectId, 'not_judged')) return { ok: false, why: 'not_allowed' }
+
+    const webhook = channel.mode === 'webhook' ? { projectId, name: channel.target } : undefined
+    const card = notifierFor(connection, signal, webhook)
+
+    if (!card) return { ok: false, why: 'cannot_post', kind: connection.kind }
+
+    if (channel.kind !== card.manifest.platform) {
+        return { ok: false, why: 'other_platform', platform: card.manifest.platform }
+    }
+
+    const left = pace.left(projectId, channel, clock.now().getTime())
+
+    return left > 0 ? { ok: false, why: 'held', left } : { ok: true, connection, card }
+}
+
+/** Holds the channel where the chat asked for that; the failure then says for how long. */
+export function heed(pace: ChannelPace, projectId: string, channel: Channel, now: number, error: unknown) {
+    if (!askedToSlowDown(error)) return error
+
+    return error.amended({ retryAfterMs: pace.limited(projectId, channel, now, error.options.retryAfterMs) })
 }
 
 /** A card that cannot be updated in place falls back to a thread, then to new messages (08 §11.2). */
@@ -298,67 +356,49 @@ export function cardDelivery(options: CardDeliveryOptions) {
         channel: Channel,
         signal: AbortSignal
     ) {
-        if (!channel.connection) {
-            throw new PermanentJobError(
-                'channel_unsupported',
-                `Channel ${channel.id} has no connection; channels without one cannot get cards yet.`
-            )
+        const reached = await channelReach({ ...options, pace }, scope, projectId, channel, signal)
+
+        if (reached.ok) return reached
+
+        switch (reached.why) {
+            case 'address':
+                throw new PermanentJobError(
+                    'channel_unsupported',
+                    `Channel ${channel.id} has an address written as its target, so nothing is sent to it. Replace it with the name of the secret that holds the webhook URL, or with the space. The address is written in the configuration, so replace that webhook in the chat too.`
+                )
+            case 'no_connection':
+                throw new PermanentJobError(
+                    'channel_unsupported',
+                    `Channel ${channel.id} has no connection; channels without one cannot get cards yet.`
+                )
+            case 'connection_gone':
+            case 'connection_off':
+                throw new PermanentJobError(
+                    'connection_unavailable',
+                    `The connection of channel ${channel.id} is ${reached.why === 'connection_off' ? 'turned off' : 'gone'}; choose another one for the channel.`
+                )
+            case 'not_allowed':
+                throw new PermanentJobError(
+                    'connection_not_allowed',
+                    `The project may not use the connection of channel ${channel.id}; choose another one for the channel, or ask an owner or admin of the organization to allow the project.`
+                )
+            case 'cannot_post':
+                throw new PermanentJobError(
+                    'channel_unsupported',
+                    `${reached.kind} connections cannot post cards yet; channel ${channel.id} gets none.`
+                )
+            case 'other_platform':
+                throw new PermanentJobError(
+                    'channel_unsupported',
+                    `Channel ${channel.id} is a ${channel.kind} channel, but its connection posts to ${reached.platform}; choose a ${channel.kind} connection for it.`
+                )
+            case 'held':
+                throw new ConnectorError(
+                    'rate_limited',
+                    'The chat asked to slow down; the card is sent once that time has passed.',
+                    { retryable: true, sentToProvider: 'no', retryAfterMs: reached.left }
+                )
         }
-
-        const connection = await store.getConnection(scope, channel.connection)
-
-        if (!connection || connection.status === 'disabled') {
-            throw new PermanentJobError(
-                'connection_unavailable',
-                `The connection of channel ${channel.id} is ${connection ? 'turned off' : 'gone'}; choose another one for the channel.`
-            )
-        }
-
-        // A channel is of no environment, so only which projects may use the connection is asked.
-        if (connectionRefusal(connection, projectId, 'not_judged')) {
-            throw new PermanentJobError(
-                'connection_not_allowed',
-                `The project may not use the connection of channel ${channel.id}; choose another one for the channel, or ask an owner or admin of the organization to allow the project.`
-            )
-        }
-
-        const webhook = channel.mode === 'webhook' ? { projectId, name: channel.target } : undefined
-        const card = options.notifierFor(connection, signal, webhook)
-
-        if (!card) {
-            throw new PermanentJobError(
-                'channel_unsupported',
-                `${connection.kind} connections cannot post cards yet; channel ${channel.id} gets none.`
-            )
-        }
-
-        if (channel.kind !== card.manifest.platform) {
-            throw new PermanentJobError(
-                'channel_unsupported',
-                `Channel ${channel.id} is a ${channel.kind} channel, but its connection posts to ${card.manifest.platform}; choose a ${channel.kind} connection for it.`
-            )
-        }
-
-        const left = pace.left(projectId, channel, clock.now().getTime())
-
-        if (left > 0) {
-            throw new ConnectorError(
-                'rate_limited',
-                'The chat asked to slow down; the card is sent once that time has passed.',
-                { retryable: true, sentToProvider: 'no', retryAfterMs: left }
-            )
-        }
-
-        return { connection, card }
-    }
-
-    /** Holds the channel where the chat asked for that; the failure then says for how long. */
-    function heed(projectId: string, channel: Channel, error: unknown) {
-        if (!askedToSlowDown(error)) return error
-
-        const wait = pace.limited(projectId, channel, clock.now().getTime(), error.options.retryAfterMs)
-
-        return error.amended({ retryAfterMs: wait })
     }
 
     /** Writes on a new card's job how far this attempt got. False when the job is no longer this attempt's. */
@@ -465,7 +505,13 @@ export function cardDelivery(options: CardDeliveryOptions) {
 
                 return record(ref)
             } catch (thrown) {
-                const error = heed(projectId, channel, card.withheld?.(thrown) ?? thrown)
+                const error = heed(
+                    pace,
+                    projectId,
+                    channel,
+                    clock.now().getTime(),
+                    card.withheld?.(thrown) ?? thrown
+                )
                 if (!mayHaveArrived(error)) {
                     if (anew) {
                         const unnoted = 'could not note that a card was refused, so no retry posts it'
@@ -500,7 +546,13 @@ export function cardDelivery(options: CardDeliveryOptions) {
 
                 return record(ref)
             } catch (thrown) {
-                const error = heed(projectId, channel, card.withheld?.(thrown) ?? thrown)
+                const error = heed(
+                    pace,
+                    projectId,
+                    channel,
+                    clock.now().getTime(),
+                    card.withheld?.(thrown) ?? thrown
+                )
                 if (cannotUpdate(error)) {
                     if (reposts) return post()
 

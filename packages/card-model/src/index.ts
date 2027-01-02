@@ -36,6 +36,7 @@ export {
     renderCard,
     VALUE_LIMITS
 } from './render.ts'
+export { type TestCardInput, testCard } from './test-card.ts'
 export { elide, graphemeLength, plainText, richText, sanitizeValue, truncate } from './text.ts'
 export * from './types.ts'
 export {

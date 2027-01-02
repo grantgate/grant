@@ -85,6 +85,15 @@ interface Catalog {
     /** A collapsible's title when its template's title renders empty. */
     details: string
     openInGrant: string
+    /** The card a builder sends to see that a channel gets cards; no release and no run is behind it. */
+    testCard: {
+        title: string
+        project: string
+        channel: string
+        sentBy: string
+        sentAt: string
+        nothing: string
+    }
     releaseNotes: string
     buildLog: string
     runLog: string
@@ -234,6 +243,14 @@ const CATALOGS: Record<Locale, Catalog> = {
         seeAll: 'See all in Grant',
         details: 'Details',
         openInGrant: 'Open in Grant',
+        testCard: {
+            title: 'Test card',
+            project: 'Project',
+            channel: 'Channel',
+            sentBy: 'Sent by',
+            sentAt: 'Sent at',
+            nothing: 'This is a test. Nothing was released or run.'
+        },
         releaseNotes: 'Release notes',
         buildLog: 'Build log',
         runLog: 'Run log',
@@ -362,6 +379,14 @@ const CATALOGS: Record<Locale, Catalog> = {
         seeAll: 'ดูทั้งหมดใน Grant',
         details: 'รายละเอียด',
         openInGrant: 'เปิดใน Grant',
+        testCard: {
+            title: 'การ์ดทดสอบ',
+            project: 'โปรเจกต์',
+            channel: 'Channel',
+            sentBy: 'ส่งโดย',
+            sentAt: 'ส่งเมื่อ',
+            nothing: 'นี่คือการทดสอบ ไม่มี Release หรือ Run เกิดขึ้น'
+        },
         releaseNotes: 'Release notes',
         buildLog: 'Build log',
         runLog: 'Log ของ Run',

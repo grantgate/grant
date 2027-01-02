@@ -1740,6 +1740,7 @@ export const SAYINGS = {
     'google_chat.check.webhook_set': { fields: message, params: {} },
     'google_chat.check.not_a_webhook': { fields: message, params: { secret: 'string' } },
     'google_chat.check.not_a_space': { fields: message, params: { space: 'string' } },
+    'google_chat.check.address_target': { fields: message, params: {} },
     'google_chat.check.membership_unknown': { fields: message, params: { space: 'string' } },
     'google_chat.check.not_reached': { fields: message, params: { space: 'string' } },
     'google_chat.check.is_in': { fields: message, params: { space: 'string' } },
