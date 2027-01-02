@@ -203,6 +203,7 @@ export const server = {
     tagTest: null as null | ((body: { tags: string[] }) => Response | Promise<Response>),
     /** What trying the routes answers; that nothing gets the event by default. */
     routeTest: null as null | ((body: Record<string, unknown>) => Response | Promise<Response>),
+    channelTest: null as null | ((channel: string) => Response | Promise<Response>),
     /** What publishing answers next: published, sent for approval, or a problem. */
     publish: 'published' as 'published' | 'pending' | Problem,
     /** A proxy that drops the ETag header. */
@@ -1257,6 +1258,13 @@ function respond(given: string, init: RequestInit = {}): Response | Promise<Resp
         return server.ruleTest?.(document) ?? json(200, { releases: [], rules: tested, warnings: [] })
     }
 
+    const tested = /^\/api\/v1\/projects\/web\/channels\/([^/]+)\/test$/.exec(url)
+
+    if (tested) {
+        const sent = json(200, { outcome: 'sent', message: 'The card was sent. Look for it in the chat.' })
+        return server.channelTest?.(tested[1] as string) ?? sent
+    }
+
     if (url === '/api/v1/projects/web/routes/test') {
         const nothing = json(200, { routes: [], channels: [] })
         return server.routeTest?.(body as Record<string, unknown>) ?? nothing
@@ -1759,6 +1767,7 @@ export function scriptedPages() {
             historyProblem: null,
             tagTest: null,
             routeTest: null,
+            channelTest: null,
             documentProblem: null,
             accessProblem: null,
             draft: null,

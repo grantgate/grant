@@ -1889,7 +1889,20 @@
             "cards": "card templates"
         },
         "rooms": "Channels",
-        "phoneOnly": "To change the channels and routes, open this on a computer or in a wider window."
+        "phoneOnly": "To change the channels and routes, open this on a computer or in a wider window.",
+        "test": {
+            "button": "Send a test card",
+            "named": "Send a test card to {name}",
+            "sending": "Sending a test card",
+            "failed": "Failed.",
+            "unsaved": "The draft is not saved, so no test card was sent. Send the test once your changes are saved.",
+            "lost": "Grant did not answer, so it is not known whether the card was sent. Look in the chat before you send another.",
+            "retryAfter": "{count, plural, one {Try again in # second.} other {Try again in # seconds.}}",
+            "publishFirst": "Publish this channel to send it a test card: the project has a protected environment.",
+            "noName": "Give the channel the name of a secret, such as RELEASE_HOOK_URL, to send it a test card.",
+            "noAddress": "No webhook URL is kept under {name}, so no test card can be sent yet.",
+            "askForAddress": "No webhook URL is kept under {name}, so no test card can be sent yet. A project admin, or an owner or admin of the organization, sets it on the Secrets page."
+        }
     },
     "routes": {
         "title": "Who hears it",

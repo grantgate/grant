@@ -9,7 +9,7 @@ import { useTranslation } from 'react-i18next'
 import { actionsOf, environmentsOf, releaseTypesOf, strings } from '../action-facts.ts'
 import { ApiError, type RouteTest, type TriedEvent } from '../api.ts'
 import { joinNames } from '../builder-words.ts'
-import { channelItems, reachOf, routeName } from '../channel-facts.ts'
+import { CUT_OFF, channelItems, reachOf, routeName } from '../channel-facts.ts'
 import { isItemList, member } from '../draft-document.ts'
 import { textOf } from '../environment-facts.ts'
 import { HelpButton } from '../help-button.tsx'
@@ -28,9 +28,6 @@ const RESULTS = {
     not_reached: 'trial.result.notReached',
     not_tried: 'trial.result.notTried'
 } as const
-
-/** The reasons a card cannot get to a channel at all. */
-const CUT_OFF = ['unsent', 'none', 'gone', 'off', 'not_allowed', 'other']
 
 /** What tells whether a channel gets a card at all. */
 export interface Senders {

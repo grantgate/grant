@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // A project's own pages: the builder, the list of releases, access and export.
 
+import { said } from '@grantgate/words'
 import { permissionsOfProjectRoles } from '../../../packages/auth/src/rbac.ts'
+import { channelTested } from '../../server/src/channel-test.docs.ts'
+import { held as heldTest } from '../../server/src/channel-test-sentences.ts'
 import { holders, mine } from '../../server/src/project-access.docs.ts'
 import {
     checked,
@@ -176,8 +179,33 @@ const draft = (state: State) => ({
     submittedAt: null,
     changeSummary: summary,
     rejection: null,
-    document: document(state)
+    // Where it has moved, the row of a channel says to publish before a test.
+    document:
+        state.test === 'moved'
+            ? { ...config, channels: config.channels.map((each) => ({ ...each, target: 'NEW_HOOK' })) }
+            : document(state)
 })
+
+/** What became of a test card, as the server says it. */
+const tried = (state: State) => {
+    if (state.test === 'failed') {
+        const why = said('channel_test.timed_out', {
+            message: 'The chat could not be reached in time, so the card was not sent.',
+            hint: 'Try again. If it keeps happening, check the network between Grant and the chat.'
+        })
+        return { outcome: 'failed' as const, ...why }
+    }
+    if (state.test === 'unknown') {
+        const why = said('channel_test.unknown', {
+            message: 'Grant does not know whether the card arrived.',
+            hint: 'Look in the chat before you send another.'
+        })
+        return { outcome: 'unknown' as const, ...why }
+    }
+    const took = said('channel_test.sent', { message: 'The card was sent. Look for it in the chat.' })
+
+    return { outcome: 'sent' as const, ...took }
+}
 
 const done = { state: 'done' as const, skippable: false }
 /** A value of the project's own that a publish would newly send (CFG-719). */
@@ -306,13 +334,14 @@ export const builderArea: Area = {
                 secrets: [],
                 allowed: true
             }
-            const builder = state.hook === 'builder'
+            const builder = state.hook === 'builder' || state.hook === 'unkept_builder'
+            const unkept = state.hook === 'unkept' || state.hook === 'unkept_builder'
             const hookChange = builder ? ('protected' as const) : ('step_up' as const)
 
             return state.empty
                 ? { items: [], connections: [], places: [] }
                 : {
-                      items: state.hook === 'unkept' ? [value] : [value, posted],
+                      items: unkept ? [value] : [value, posted],
                       connections: [connection, { ...chat, change: hookChange }],
                       places: [
                           { ...at, change: builder ? ('protected' as const) : ('step_up' as const) },
@@ -368,6 +397,9 @@ export const builderArea: Area = {
             routes: [{ id: 'failures', result: 'matched' as const }],
             channels: [{ id: 'team', sure: true, routes: ['failures'], default: false, actions: [] }]
         })),
+        endpoint('POST', 'projects/shop/channels/team/test', channelTested, (state) =>
+            state.test === 'held' ? refused(429, 'rate_limited', { ...heldTest(40) }) : tried(state)
+        ),
         endpoint('GET', 'projects/shop/releases', releasePage, (state) => ({
             items: state.empty
                 ? []
@@ -544,6 +576,37 @@ export const builderArea: Area = {
             act: opens('main .ledger .edits >> nth=0'),
             after: 'dialog[open] [role="status"] a',
             only: 'wide'
+        },
+        ...(['sent', 'failed', 'unknown', 'held'] as const).map((test) => ({
+            name: `channels test ${test}`,
+            path: '/projects/shop/configure/channels',
+            state: { test },
+            ready: has('Team chat'),
+            act: press('main .channels__test button'),
+            after:
+                test === 'held'
+                    ? '.channels__test .note--fail'
+                    : '.channels__test [role="status"] p:not(.soft)',
+            // A refusal is an alert, and one that did not go is told as a fault.
+            expectsError: test === 'held' || test === 'failed'
+        })),
+        {
+            name: 'channels test address missing',
+            path: '/projects/shop/configure/channels',
+            state: { hook: 'unkept' },
+            ready: '.channels__test a'
+        },
+        {
+            name: 'channels test address asked for',
+            path: '/projects/shop/configure/channels',
+            state: { hook: 'unkept_builder' },
+            ready: '.channels__test p.soft'
+        },
+        {
+            name: 'channels test publish first',
+            path: '/projects/shop/configure/channels',
+            state: { test: 'moved' },
+            ready: '.channels__test p.soft'
         },
         { name: 'variables', path: '/projects/shop/configure/variables', ready: has('TEAM_HOOK') },
         {
