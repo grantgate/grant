@@ -228,17 +228,23 @@ describe('changing a channel', () => {
 describe('a URL as a target', () => {
     const url = 'https://hooks.example.test/services/T0/SECRETKEY'
 
+    const ofName = 'This is a URL, and a webhook’s URL holds its own key.'
+    const ofSpace = 'This is a URL, which may hold a key.'
+    const ofOther = 'This holds a URL or a part of one'
+
     it.each([
-        ['a webhook channel', { kind: 'webhook' }, 'Secret that holds the webhook URL'],
-        ['a Slack channel left as the app', { kind: 'slack' }, 'Target'],
-        ['a Google Chat space', { kind: 'google_chat' }, 'Space']
-    ])('is taken by %s in no way', async (_, more, label) => {
+        ['a webhook channel', { kind: 'webhook' }, 'Secret that holds the webhook URL', ofName],
+        ['a Slack channel left as the app', { kind: 'slack' }, 'Target', ofOther],
+        ['a Google Chat space', { kind: 'google_chat' }, 'Space', ofSpace]
+    ])('is taken by %s in no way', async (_, more, label, says) => {
         await open(withChannels([{ ...releases, target: 'RELEASE_HOOK_URL', ...more }]))
         await click('Change Releases')
         await type(control(label), url)
         await click('Save')
 
-        expect(dialog()?.textContent).toContain('This is a URL, and a webhook’s URL holds its own key.')
+        expect(dialog()?.textContent).toContain(says)
+        // Nothing of it was saved, so there is nothing to replace in the chat.
+        expect(dialog()?.textContent).not.toContain('replace that webhook')
         expect(sent('PUT', '/draft')).toHaveLength(0)
     })
 
@@ -249,7 +255,8 @@ describe('a URL as a target', () => {
 
         expect(box.value).toBe('')
         expect(box.placeholder).toBe('A URL')
-        expect(dialog()?.textContent).toContain('This is a URL, and a webhook’s URL holds its own key.')
+        expect(dialog()?.textContent).toContain(ofSpace)
+        expect(dialog()?.textContent).toContain('replace that webhook in the chat')
         expect(window.document.body.innerHTML).not.toContain('SECRETKEY')
 
         // Tried another way of posting and left, it is still there and still not shown.
@@ -272,6 +279,96 @@ describe('a URL as a target', () => {
         await type(control('Name'), 'Releases too')
         await click('Save')
         expect(channels()).toEqual([{ ...releases, name: 'Releases too', target: url }])
+    })
+})
+
+describe('a target that is not what the channel takes', () => {
+    const room = { ...releases, mode: 'webhook', target: 'AbC-SECRETKEY' }
+
+    it('is not put in the box, and stays where only the name is changed', async () => {
+        await open(withChannels([room]))
+        await click('Change Releases')
+        const box = control('Secret that holds the webhook URL')
+
+        expect([box.value, box.placeholder]).toEqual(['', 'Not shown'])
+        expect(dialog()?.textContent).toContain('What is written is not a secret’s name')
+        expect(window.document.body.innerHTML).not.toContain('SECRETKEY')
+
+        await type(box, 'x')
+        await type(box, '')
+        await type(control('Name'), 'Releases too')
+        await click('Save')
+        expect(channels()).toEqual([{ ...room, name: 'Releases too' }])
+    })
+
+    it('gives way to a name', async () => {
+        await open(withChannels([room]))
+        await click('Change Releases')
+        await type(control('Secret that holds the webhook URL'), 'RELEASE_HOOK_URL')
+        await click('Save')
+
+        expect(channels()).toEqual([{ ...room, target: 'RELEASE_HOOK_URL' }])
+    })
+})
+
+describe('a save the server refuses for a target', () => {
+    const refusal = {
+        status: 422,
+        body: {
+            code: 'config.target_refused',
+            detail: 'Nothing was saved. Write the target of each channel listed in errors.',
+            errors: [
+                {
+                    code: 'CFG-611',
+                    severity: 'error',
+                    path: 'channels[releases].target',
+                    pointer: ['channels', 0, 'target'],
+                    message: 'The target holds a URL.',
+                    words: { id: 'CFG-611.url' }
+                }
+            ]
+        }
+    }
+    const rename = async (from: string, to: string) => {
+        await click(`Change ${from}`)
+        await type(control('Name'), to)
+        await click('Save')
+    }
+
+    it('is said at its place, keeps what was written, and goes once it is changed', async () => {
+        await open(withChannels([releases]))
+        server.once = refusal
+
+        await rename('Releases', 'Release room')
+
+        expect(main()).toContain('Couldn’t save: A channel’s target is not accepted, as listed here.')
+        // The API’s own sentence is not for someone at the dashboard.
+        expect(main()).not.toContain('listed in errors')
+        expect(main()).not.toContain('Retrying')
+        expect(main()).toContain('channels[releases].target')
+        const row = [...window.document.querySelectorAll('tbody tr')][0]
+        expect(row?.textContent).toContain('Release room')
+        expect(row?.querySelector('th .fault')?.textContent).toContain('The target holds a URL')
+        expect(sent('PUT', '/draft')).toHaveLength(1)
+
+        await rename('Release room', 'Release team')
+
+        expect(sent('PUT', '/draft')).toHaveLength(2)
+        expect(main()).not.toContain('Couldn’t save')
+        expect(main()).not.toContain('channels[releases].target')
+    })
+
+    it('is said in Thai', async () => {
+        await chooseLocale('th')
+        await open(withChannels([{ ...releases, name: 'Releases' }]))
+        server.once = refusal
+
+        await click('แก้ไข Releases')
+        await type(control('ชื่อ'), 'Release room')
+        await click('บันทึก')
+
+        expect(main()).toContain('ปลายทางของ Channel ใช้ไม่ได้')
+        expect(main()).toContain('ปลายทางมี URL เขียนไว้')
     })
 })
 

@@ -176,7 +176,6 @@ describe('the targets of a draft written by hand', () => {
         ['a list that holds a URL', [URL_], 'CFG-611.url'],
         ['an object that holds a URL', { url: URL_ }, 'CFG-611.url'],
         ['a number', 7, 'CFG-611.text'],
-        ['nothing at all', null, 'CFG-611.text'],
         ['a list', ['spaces/AAAA'], 'CFG-611.text']
     ])('refuses %s where a target is newly written', (_, target, id) => {
         const draft = { channels: [{ id: 'team', kind: 'google_chat', target }] }
@@ -187,6 +186,29 @@ describe('the targets of a draft written by hand', () => {
         expect(JSON.stringify(issue)).not.toContain('k-31')
         expect(targetIssues(draft)).toEqual([])
         expect(targetIssues(draft, { refuse: true, standing: [cloneJson(draft)] })).toEqual([])
+    })
+
+    it('takes a target of null as none yet', () => {
+        const draft = { channels: [{ id: 'team', kind: 'google_chat', target: null }] }
+
+        expect(targetIssues(draft, { refuse: true })).toEqual([])
+    })
+
+    it.each([
+        ['a Google Chat app', { kind: 'google_chat' }, 'CFG-611.url'],
+        ['a Google Chat webhook', { kind: 'google_chat', mode: 'webhook' }, 'CFG-611.url'],
+        ['a webhook channel', { kind: 'webhook' }, 'CFG-611.url_webhook'],
+        ['a Slack channel by webhook', { kind: 'slack', mode: 'webhook' }, 'CFG-611.url_webhook'],
+        ['a Slack channel', { kind: 'slack' }, 'CFG-611.url_other'],
+        ['an email channel', { kind: 'email' }, 'CFG-611.url_other'],
+        ['no kind', {}, 'CFG-611.url_other']
+    ])('says in place of a URL what fits %s', (_, channel, id) => {
+        for (const target of [URL_, [URL_]]) {
+            const [issue] = targetIssues({ channels: [{ id: 'c', ...channel, target }] }, { refuse: true })
+
+            expect(issue?.words).toMatchObject({ id })
+            if (id !== 'CFG-611.url') expect(issue?.message).not.toContain('space')
+        }
     })
 
     it('reads channels written as an object by their values', () => {

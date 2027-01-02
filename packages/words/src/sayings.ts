@@ -1015,6 +1015,8 @@ export const SAYINGS = {
     'CFG-706.placeholder': { fields: message, params: { name: 'string' } },
     // What may not be written as a channel's target.
     'CFG-611.url': { fields: message, params: {} },
+    'CFG-611.url_webhook': { fields: message, params: {} },
+    'CFG-611.url_other': { fields: message, params: {} },
     'CFG-611.secret': { fields: message, params: {} },
     'CFG-611.space': { fields: message, params: {} },
     'CFG-611.text': { fields: message, params: {} },
@@ -1922,6 +1924,7 @@ export const SAYINGS = {
     'project.archived.channel_test': { fields: titled, params: { project: 'string' } },
     'channel_test.no_channel': { fields: titled, params: { channel: 'string' } },
     'channel_test.url': { fields: titled, params: { channel: 'string' } },
+    'channel_test.url_other': { fields: titled, params: { channel: 'string' } },
     'channel_test.secret': { fields: titled, params: { channel: 'string' } },
     'channel_test.space': { fields: titled, params: { channel: 'string' } },
     'channel_test.unpublished': { fields: titled, params: { channel: 'string' } },

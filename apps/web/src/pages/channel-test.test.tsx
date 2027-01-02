@@ -319,6 +319,17 @@ describe('where no test card is offered', () => {
         expect(window.document.querySelector('.channels__test')).toBeNull()
     })
 
+    it.each([
+        ['a URL', 'https://hooks.example.test/T0/SECRETKEY'],
+        ['a token alone', 'AbC-SECRETKEY']
+    ])('to an app channel whose target is %s, which its row says how to mend', async (_, target) => {
+        await open(withChannels([{ ...releases, target }]))
+
+        expect(named('Releases')).toBeNull()
+        expect(cell('Releases')?.textContent).toBe('')
+        expect(window.document.body.innerHTML).not.toContain('SECRETKEY')
+    })
+
     it('to a channel of a protected project until it posts where it is published to', async () => {
         const live = withChannels([releases], guarded)
         publish(live)

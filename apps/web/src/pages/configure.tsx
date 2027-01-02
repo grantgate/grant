@@ -9,6 +9,7 @@ import { Trans, useTranslation } from 'react-i18next'
 import { ApiError, type ConfigCheck, type Me } from '../api.ts'
 import { startingDocument, useProjectDraft } from '../draft-data.ts'
 import { browserCheck, type Located, located } from '../draft-issues.ts'
+import { refusedTargets } from '../draft-refusal.ts'
 import { type DraftPorts, DraftSaver, type DraftState, documentOf, type Stored } from '../draft-saver.ts'
 import { said } from '../notice.ts'
 import { OrgGate, type PinnedOrganization, useAskAgainWhenRefused } from '../org-gate.tsx'
@@ -312,9 +313,15 @@ function Live({
     const fresh = !state.unsaved && checked && stored.draft && checked.etag === stored.etag
     const result = fresh ? checked.result : null
     const local = useMemo(() => browserCheck(state.document), [state.document])
+    // A save refused for a target shows it where it is, as a check would.
+    const refused = useMemo(() => refusedTargets(state.error), [state.error])
     const issues = useMemo(
-        () => located(state.document, result ? [...result.errors, ...result.warnings] : local),
-        [state.document, result, local]
+        () =>
+            located(state.document, [
+                ...refused,
+                ...(result ? [...result.errors, ...result.warnings] : local)
+            ]),
+        [state.document, refused, result, local]
     )
     const canEdit =
         canConfigure &&

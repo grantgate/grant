@@ -361,11 +361,17 @@ export function cardDelivery(options: CardDeliveryOptions) {
         if (reached.ok) return reached
 
         switch (reached.why) {
-            case 'url':
+            case 'url': {
+                // Only a channel of Google Chat is told of a space.
+                const instead =
+                    channel.kind === 'google_chat'
+                        ? 'the name of the secret that holds the webhook URL, or with the space'
+                        : 'where the channel posts, without a URL'
                 throw new PermanentJobError(
                     'channel_unsupported',
-                    `Channel ${channel.id} has a URL written as its target, so nothing is sent to it. Replace it with the name of the secret that holds the webhook URL, or with the space. The URL is written in the configuration, so replace that webhook in the chat too.`
+                    `Channel ${channel.id} has a URL written as its target, so nothing is sent to it. Replace it with ${instead}. The URL is written in the configuration, so replace that webhook in the chat too.`
                 )
+            }
             case 'secret':
                 throw new PermanentJobError(
                     'channel_unsupported',

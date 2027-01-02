@@ -13,6 +13,8 @@ The URL is kept under that name by the project, on its Secrets page, or by the c
 
 The name is upper-case letters, digits and `_`, starting with a letter.
 
+**Never a URL.** A URL, a token or a key written here is refused when the draft is saved, and is not shown again. If one was saved or shared before that, replace the webhook in the chat.
+
 **Example:**
 
 ```

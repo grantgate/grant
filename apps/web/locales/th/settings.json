@@ -304,10 +304,13 @@
             "notObject": "เอกสารต้องเป็น JSON object: {example}",
             "pageCouldNotShow": "{notice} หน้านี้แสดงผลลัพธ์ไม่ได้: {detail}",
             "etagMissing": "{notice} {detail}",
-            "reloadPage": "โหลดหน้านี้ใหม่เพื่อดู"
+            "reloadPage": "โหลดหน้านี้ใหม่เพื่อดู",
+            "targetRefused": "ปลายทางของ Channel ใช้ไม่ได้ ดูรายการที่แจ้งไว้"
         },
         "toFixBeforePublishing": "สิ่งที่ต้องแก้ก่อน Publish",
-        "fullStop": ""
+        "fullStop": "",
+        "targetNotShown": "(ไม่แสดง)",
+        "targetsLeftOut": "ปลายทางที่เป็น (ไม่แสดง) คือค่าที่ Channel นั้นใช้ไม่ได้ ซึ่งอาจเป็น URL token หรือ key ถ้าค่านั้นเป็นส่วนหนึ่งของ URL ของ webhook ให้เปลี่ยน webhook นั้นในแชตด้วย"
     },
     "checklist": {
         "loading": "กำลังโหลด Checklist การตั้งค่า…",

@@ -122,6 +122,71 @@ describe('a project configuration', () => {
         expect(container.querySelector('[aria-label="Revision document"]')).toBeNull()
     })
 
+    /** A configuration published before a URL and a token alone were refused. */
+    const leaked = {
+        channels: [
+            { id: 'url', kind: 'google_chat', target: 'https://hooks.example.test/T0/SECRETKEY' },
+            { id: 'token', kind: 'google_chat', mode: 'webhook', target: 'AbC-SECRETKEY' },
+            { id: 'good', kind: 'google_chat', target: 'spaces/AAAA' }
+        ]
+    }
+    const note = 'A channel’s target reads (not shown) where it is not what the channel takes'
+    const publishedWith = (document: unknown) => {
+        const publishedAt = '2026-12-09T10:00:00.000Z'
+        server.published = { revisionId: 'r-1', number: 1, publishedAt, document }
+        server.revisions = [{ ...server.published, status: 'published' }]
+    }
+    /** What is printed of a document, read back. */
+    const printed = (within: ParentNode) => JSON.parse(within.querySelector('pre')?.textContent ?? '')
+    const targets = ['(not shown)', '(not shown)', 'spaces/AAAA']
+
+    it('leaves a target that may be a credential out of an old revision, and says so', async () => {
+        publishedWith(leaked)
+        await render('/projects/web')
+        await press('Show revision history')
+        await press('View revision 1')
+        const shown = container.querySelector('[aria-label="Revision document"]') as HTMLElement
+
+        expect(printed(shown).channels.map((each: { target: string }) => each.target)).toEqual(targets)
+        expect(shown.textContent).toContain(note)
+        expect(shown.textContent).toContain('replace that webhook in the chat')
+        expect(container.innerHTML).not.toContain('SECRETKEY')
+        expect(sent('PUT', '/config/draft')).toEqual([])
+    })
+
+    it('says nothing under a document with nothing to leave out', async () => {
+        publishedWith({ channels: [leaked.channels[2], { id: 'none', target: null }] })
+        await render('/projects/web')
+        await press('Show revision history')
+        await press('View revision 1')
+        const shown = container.querySelector('[aria-label="Revision document"]') as HTMLElement
+
+        expect(printed(shown).channels).toEqual([leaked.channels[2], { id: 'none', target: null }])
+        expect(shown.textContent).not.toContain(note)
+    })
+
+    it('leaves it out of the published document that someone who cannot change it reads', async () => {
+        server.permissions = []
+        publishedWith(leaked)
+        await render('/projects/web')
+
+        expect(printed(container).channels.map((each: { target: string }) => each.target)).toEqual(targets)
+        expect(container.textContent).toContain(note)
+        expect(container.innerHTML).not.toContain('SECRETKEY')
+    })
+
+    it('leaves it out of the document that waits for approval, in Thai too', async () => {
+        await chooseLocale('th')
+        onTestFinished(async () => {
+            await chooseLocale('en', false)
+        })
+        server.draft = { ...draftAt(4, leaked), status: 'pending_approval', editors: ['u-author'] }
+        await render('/projects/web')
+
+        expect(container.textContent).toContain('ปลายทางที่เป็น (ไม่แสดง)')
+        expect(container.innerHTML).not.toContain('SECRETKEY')
+    })
+
     it('lists history for a member without offering documents they cannot open', async () => {
         const publishedAt = '2026-12-09T10:00:00.000Z'
         server.permissions = []
@@ -548,6 +613,38 @@ describe('a project configuration', () => {
         })
         expect(container.querySelector('[role="status"]')?.textContent).toBe('Saved.')
         expect(button('Publish')?.disabled).toBe(false)
+    })
+
+    it('lists where a save was refused for a target, and keeps what was typed', async () => {
+        server.draft = draftAt(1)
+        await render('/projects/web')
+        const path = 'channels[releases].target'
+        server.once = {
+            status: 422,
+            body: {
+                code: 'config.target_refused',
+                detail: 'Nothing was saved. Write the target of each channel listed in errors.',
+                errors: [{ code: 'CFG-611', severity: 'error', path, message: 'The target holds a URL.' }]
+            }
+        }
+
+        await type(editor(), '{"v": 2}')
+        await press('Save')
+
+        expect(container.querySelector('.issues')?.textContent).toContain(path)
+        expect(container.querySelector('.issues')?.textContent).toContain('The target holds a URL.')
+        expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+            'A channel’s target is not accepted, as listed here.'
+        )
+        expect(container.textContent).not.toContain('listed in errors')
+        expect(editor().value).toBe('{"v": 2}')
+        expect(sent('PUT', '/config/draft')).toHaveLength(1)
+
+        // Mended, it saves, and the list goes.
+        await type(editor(), '{"v": 3}')
+        await press('Save')
+        expect(sent('PUT', '/config/draft')).toHaveLength(2)
+        expect(container.textContent).not.toContain(path)
     })
 
     it('offers to load the latest draft when someone saved first', async () => {

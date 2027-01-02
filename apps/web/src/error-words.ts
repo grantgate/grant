@@ -58,6 +58,7 @@ export type SettingsErrorWord =
     | 'config.error.startedElsewhereHint'
     | 'config.error.changedElsewhere'
     | 'config.error.pending'
+    | 'config.error.targetRefused'
     | 'config.error.pendingHint'
     | 'config.error.warnings'
     | 'config.error.warningsHint'

@@ -41,9 +41,7 @@ export function targetFault(channel: unknown): TargetFault | undefined {
     if (!target || PLACEHOLDER.test(target)) return undefined
     if (holdsUrl(target)) return 'url'
 
-    const kind = field(channel, 'kind')
-    const mode = field(channel, 'mode')
-    const way = { kind: typeof kind === 'string' ? kind : '', mode: typeof mode === 'string' ? mode : '' }
+    const way = wayOf(channel)
     if (postsToWebhook(way)) return VAR_NAME.test(target) ? undefined : 'secret'
 
     return way.kind === 'google_chat' && !GOOGLE_CHAT_SPACE.test(target) ? 'space' : undefined
@@ -67,13 +65,38 @@ const refusals = {
         })
 }
 
+/** How a channel posts, read as loosely as a draft holds it. */
+function wayOf(channel: unknown) {
+    const kind = field(channel, 'kind')
+    const mode = field(channel, 'mode')
+
+    return { kind: typeof kind === 'string' ? kind : '', mode: typeof mode === 'string' ? mode : '' }
+}
+
+/** What to write in place of a URL fits the channel: only one of Google Chat is told of a space. */
+function urlRefusal(channel: unknown) {
+    const way = wayOf(channel)
+    if (way.kind === 'google_chat') return refusals.url()
+    if (postsToWebhook(way)) {
+        return said('CFG-611.url_webhook', {
+            message:
+                'The target holds a URL, which may be all it takes to post to the chat. Write the name of the secret that holds the webhook URL in its place. Where the URL was saved or shared, replace that webhook in the chat.'
+        })
+    }
+
+    return said('CFG-611.url_other', {
+        message:
+            'The target holds a URL or a part of one, which may carry a key. Write where the channel posts without it. Where it was part of a webhook URL that was saved or shared, replace that webhook in the chat.'
+    })
+}
+
 /** A target that is no text at all, which only a document written by hand can hold. */
-const notText = (target: unknown) =>
-    holdsUrl(JSON.stringify(target) ?? '')
-        ? refusals.url()
+const notText = (channel: unknown) =>
+    holdsUrl(JSON.stringify(field(channel, 'target')) ?? '')
+        ? urlRefusal(channel)
         : said('CFG-611.text', {
               message:
-                  'The target is not text. Write the name of the secret that holds the webhook URL, such as RELEASE_HOOK_URL, or the space, such as spaces/AAAA.'
+                  'The target is not text. Write where the channel posts as text: for a webhook, the name of the secret that holds its URL.'
           })
 
 /**
@@ -128,13 +151,14 @@ export function targetIssues(
     for (const each of channelsOf(document)) {
         const target = field(each.channel, 'target')
         const fault = targetFault(each.channel)
-        const other = refuse && target !== undefined && typeof target !== 'string'
+        // `null` is no target yet, as an empty one is.
+        const other = refuse && target !== undefined && target !== null && typeof target !== 'string'
         if ((!fault && !other) || stood.has(written(each))) continue
         const at = ['channels', each.at, 'target']
 
-        if (!fault) found.push(configIssue(document, 'CFG-611', at, notText(target)))
-        else if (fault === 'url' || refuse)
-            found.push(configIssue(document, 'CFG-611', at, refusals[fault]()))
+        if (!fault) found.push(configIssue(document, 'CFG-611', at, notText(each.channel)))
+        else if (fault === 'url') found.push(configIssue(document, 'CFG-611', at, urlRefusal(each.channel)))
+        else if (refuse) found.push(configIssue(document, 'CFG-611', at, refusals[fault]()))
         else found.push(configIssue(document, 'CFG-721', at, warnings[fault]()))
 
         if (found.length >= MAX_TOLD) break

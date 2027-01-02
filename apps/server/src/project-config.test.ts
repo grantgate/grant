@@ -4766,6 +4766,15 @@ describe('projects and their configuration over HTTP', () => {
             expect(saved.status).toBe(200)
         })
 
+        it('saves a target of null, which is none yet', async () => {
+            const owner = person('owner')
+            await create(owner)
+
+            const saved = await write(owner, { channels: [{ id: 'c0', kind: 'google_chat', target: null }] })
+
+            expect(saved.status).toBe(201)
+        })
+
         it.each([
             ['a list that holds one', [URL_], 'CFG-611.url'],
             ['an object that holds one', { url: URL_ }, 'CFG-611.url'],

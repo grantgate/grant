@@ -9,7 +9,7 @@ import { Link } from '@tanstack/react-router'
 import { type FormEvent, type MouseEvent, useId, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { ConnectionView } from '../api.ts'
-import { type Held, heldOf, type Mode, targetProblem } from '../channel-edits.ts'
+import { type Held, heldOf, type Mode, mendWord, targetProblem, unshownTarget } from '../channel-edits.ts'
 import { connectionOf, KEY_SECRET } from '../channel-facts.ts'
 import { choiceHelp, choiceName, shut } from '../connection-choice.ts'
 import { Dialog } from '../dialog.tsx'
@@ -77,12 +77,11 @@ export function ChannelForm({
         const next = offered.find((each) => each.id === id)
         if (next) set({ connection: id, kind: next.kind })
     }
-    // A box emptied of what was typed over a written URL, which it never shows, is one never touched.
+    // A written target that may be a credential is never put in the box.
+    const secret = unshownTarget(opened)
+    // A box emptied of what was typed over it is one never touched.
     const write = (target: string) =>
-        set({
-            target:
-                !target && held.mode === opened.mode && opened.target.includes('://') ? opened.target : target
-        })
+        set({ target: !target && secret && held.mode === opened.mode ? opened.target : target })
     const turn = (mode: Mode) => {
         if (mode === held.mode) return
         set({ mode, target: other })
@@ -100,9 +99,10 @@ export function ChannelForm({
     const moved = !channel || held.target !== opened.target || held.mode !== opened.mode
     const wrong = moved || held.kind !== opened.kind ? targetProblem(held) : undefined
     const targetError =
-        wrong && (wrong === 'url' ? t('channels.target.url') : t(`channels.form.target.${wrong}`))
-    // A URL written already may hold its own key: it is not put in the box, only said to be there.
-    const hidden = held.target === opened.target && opened.target.includes('://')
+        wrong && (wrong === 'url' ? t(mendWord(wrong, held)) : t(`channels.form.target.${wrong}`))
+    // Only said to be there, with what puts it right.
+    const hidden = held.target === opened.target ? secret : undefined
+    const hiddenError = hidden && `${t(mendWord(hidden, opened))} ${t('channels.target.replace')}`
     const connectionError = !channel && !held.connection ? t('channels.form.giveConnection') : undefined
     const at = (field: string) => found.filter((issue) => issue.at[2] === field)
     const fields = ['name', 'connection', 'mode', 'target', 'locale', 'timezone']
@@ -264,7 +264,7 @@ export function ChannelForm({
                                   ? t('channels.form.spaceHelp')
                                   : undefined
                         }
-                        error={hidden ? t('channels.target.url') : tried ? targetError : undefined}
+                        error={hiddenError ?? (tried ? targetError : undefined)}
                         found={at('target')}
                     >
                         {(tied) => (
@@ -273,7 +273,15 @@ export function ChannelForm({
                                 className="input input--code"
                                 spellCheck={false}
                                 list={webhook ? secrets : undefined}
-                                placeholder={hidden ? t('channels.target.aUrl') : undefined}
+                                placeholder={
+                                    hidden
+                                        ? t(
+                                              hidden === 'url'
+                                                  ? 'channels.target.aUrl'
+                                                  : 'channels.target.unshown'
+                                          )
+                                        : undefined
+                                }
                                 value={hidden ? '' : held.target}
                                 onChange={(event) => write(event.target.value)}
                                 onBlur={() => setFinished(held.target)}

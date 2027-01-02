@@ -9,7 +9,7 @@ import { useMemo } from 'react'
 import { Trans, useTranslation } from 'react-i18next'
 import type { ConfigCheck, PublishedConfig } from '../api.ts'
 import type { Conflict } from '../draft-merge.ts'
-import { saidOfDraft } from '../draft-refusal.ts'
+import { refusedTargets, saidOfDraft } from '../draft-refusal.ts'
 import type { DraftState } from '../draft-saver.ts'
 import { whyText } from '../error-text.ts'
 import { HelpButton } from '../help-button.tsx'
@@ -88,6 +88,7 @@ export function DraftBar(props: DraftBarProps) {
                 <Standing {...props} />
             </div>
             <ErrorNote error={saidOfDraft(error)} />
+            <Issues title={t('draft.toFixTitle')} issues={refusedTargets(state.error)} />
             {conflicts.map((conflict) => (
                 <Met key={keyFor(conflict)} conflict={conflict} {...props} />
             ))}

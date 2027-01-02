@@ -9,6 +9,7 @@ import { Link } from '@tanstack/react-router'
 import { useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ApiError, type ChannelTested, type ProjectSecretsView } from '../api.ts'
+import { unshownTarget } from '../channel-edits.ts'
 import { byWebhook, KEY_SECRET } from '../channel-facts.ts'
 import { type Item, textOf } from '../environment-facts.ts'
 import { useAskAgainWhenRefused } from '../org-gate.tsx'
@@ -40,11 +41,12 @@ function blockedBy(
     channel: Item,
     connectionId: string,
     addresses: Addresses
-): Blocked | 'reading' | undefined {
+): Blocked | 'reading' | 'unfit' | undefined {
     if (channelTestStanding(builder.document, builder.published, channel.id) === 'publish_first') {
         return { why: 'publishFirst' }
     }
-    if (!byWebhook(channel)) return undefined
+    // No card would go to such a target: its row says what is wrong with it and what to write.
+    if (!byWebhook(channel)) return unshownTarget(channel) ? 'unfit' : undefined
     const name = textOf(channel.target)
     if (!VAR_NAME.test(name) || name === KEY_SECRET) return { why: 'noName' }
     if (addresses.reading) return 'reading'
