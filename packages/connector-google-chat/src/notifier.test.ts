@@ -887,6 +887,47 @@ describe('webhook mode', () => {
     })
 })
 
+describe('a target that may not be written', () => {
+    it.each([
+        ['app', 'AbC-t-31', 'not a Google Chat space name'],
+        ['app', 'WEBHOOK_t31', 'not a Google Chat space name'],
+        ['webhook', 'AbC-t-31', 'not the name of a secret'],
+        ['webhook', 'spaces/t31', 'not the name of a secret'],
+        ['app', 'https://chat.googleapis.com/v1/spaces/A?key=t-31', 'a URL written as its target'],
+        ['webhook', 'https://chat.googleapis.com/v1/spaces/A?key=t-31', 'a URL written as its target']
+    ] as const)('posts nothing in %s mode to %s, and does not repeat it', async (mode, address, says) => {
+        const { ctx, notifier } = await setup()
+
+        const error = (await notifier
+            .post({ mode, address }, notifier.render(readyCard(), { mode }))
+            .catch((caught) => caught)) as ConnectorError
+
+        expect(error).toMatchObject({ code: 'invalid_request', message: expect.stringContaining(says) })
+        expect(JSON.stringify([error.message, error.options])).not.toContain('t31')
+        expect(JSON.stringify([error.message, error.options])).not.toContain('t-31')
+        expect(ctx.http.recorder.requests).toEqual([])
+    })
+
+    it('fails the health of each such target without asking about it or repeating it', async () => {
+        const { ctx, notifier } = await setup()
+        const url = encodeURIComponent('https://chat.googleapis.com/v1/spaces/A/messages?key=k-31')
+
+        const checks = await notifier.health([
+            { mode: 'webhook', address: 'AbC-t-31' },
+            { mode: 'app', address: url },
+            { mode: 'app', address: 'AbC-t-31' }
+        ])
+
+        expect(checks.slice(1).map((check) => [check.id, check.status])).toEqual([
+            ['webhook:(unfit)', 'fail'],
+            ['space:(url)', 'fail'],
+            ['space:(unfit)', 'fail']
+        ])
+        expect(JSON.stringify(checks)).not.toMatch(/t-31|k-31/)
+        expect(ctx.http.recorder.requests.map((request) => request.url).join()).not.toMatch(/t-31|k-31/)
+    })
+})
+
 describe('a connection that only posts', () => {
     it('renders and posts cards without buttons in app mode with no inbound settings', async () => {
         const { chat, notifier } = await setup({ config: { signer: undefined } })

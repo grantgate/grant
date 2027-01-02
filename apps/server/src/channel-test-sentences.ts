@@ -55,11 +55,23 @@ export function unreachable(
     const title = 'This channel cannot get cards'
 
     switch (reached.why) {
-        case 'address':
-            return said('channel_test.address', {
+        case 'url':
+            return said('channel_test.url', {
                 params: { channel: id },
                 title,
-                detail: `Channel ${id} has an address written as its target, so nothing is sent to it. Replace it with the name of the secret that holds the webhook URL, or with the space. The address is written in the configuration, so replace that webhook in the chat too.`
+                detail: `Channel ${id} has a URL written as its target, so nothing is sent to it. Replace it with the name of the secret that holds the webhook URL, or with the space. The URL is written in the configuration, so replace that webhook in the chat too.`
+            })
+        case 'secret':
+            return said('channel_test.secret', {
+                params: { channel: id },
+                title,
+                detail: `The target of channel ${id} is not the name of a secret. Write the name of the secret that holds the webhook URL, such as RELEASE_HOOK_URL.`
+            })
+        case 'space':
+            return said('channel_test.space', {
+                params: { channel: id },
+                title,
+                detail: `The target of channel ${id} is not a Google Chat space name. Write one such as spaces/AAAA.`
             })
         case 'no_connection':
             return said('channel_test.no_connection', {

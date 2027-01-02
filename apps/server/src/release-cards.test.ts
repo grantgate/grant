@@ -527,12 +527,49 @@ describe('release cards', () => {
 
             expect(row.lastError).toMatchObject({ retryable: false })
             expect(row.lastError?.message).toContain(
-                'releases: Channel releases has an address written as its target, so nothing is sent to it.'
+                'releases: Channel releases has a URL written as its target, so nothing is sent to it.'
             )
             expect(asked).toEqual([])
             expect(JSON.stringify([row, entries])).not.toMatch(/k-31|t-31/)
         }
     )
+
+    it.each([
+        ['app', 'AbC-t-31', 'is not a Google Chat space name'],
+        ['webhook', 'AbC-t-31', 'is not the name of a secret']
+    ])('sends nothing to a %s channel with a target of the wrong shape', async (mode, target, says) => {
+        await publish((document) => {
+            Object.assign(document.channels[0], { mode, target })
+        })
+        const asked: string[] = []
+
+        const { row, entries } = await runLogged(await announce(), {}, (connection) => {
+            asked.push(connection)
+            return notifierOf(connection)
+        })
+
+        expect(row.lastError).toMatchObject({ retryable: false })
+        expect(row.lastError?.message).toContain(says)
+        expect(asked).toEqual([])
+        expect(JSON.stringify([row, entries])).not.toContain('t-31')
+    })
+
+    it('still sends a published project’s cards where another channel holds a URL', async () => {
+        await publish((document) => {
+            document.channels.push({
+                id: 'leaked',
+                kind: 'google_chat',
+                connection: CHAT,
+                target: 'https://chat.googleapis.com/v1/spaces/AAA/messages?key=k-31&token=t-31'
+            })
+            document.routing = [{ id: 'all', when: 'true', channels: ['leaked', 'releases'] }]
+        })
+
+        const { row } = await runLogged(await announce())
+
+        expect(sent.map((item) => item.target?.address)).toEqual(['spaces/AAA'])
+        expect(row.lastError?.message).toContain('Channel leaked has a URL written as its target')
+    })
 
     it('keeps a connector’s words, and logs by class a card it could not give back', async () => {
         await publish()
@@ -3599,7 +3636,7 @@ describe('release cards', () => {
         it('gives a webhook channel’s card none, as a press cannot come back from it', async () => {
             await publish((document) => {
                 withAction(document)
-                document.channels[0].mode = 'webhook'
+                Object.assign(document.channels[0], { mode: 'webhook', target: 'ROOM_HOOK' })
             })
 
             expect(await buttons()(await announce())).toEqual([[]])

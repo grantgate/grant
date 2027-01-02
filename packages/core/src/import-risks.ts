@@ -6,7 +6,6 @@
 import {
     type ExecutorKind,
     type ProjectConfig,
-    postsToWebhook,
     REPO_EXECUTORS,
     targetIsSecretName
 } from '@grantgate/config-model'
@@ -27,10 +26,10 @@ export interface ImportRisks {
         danger: boolean
     }>
     /**
-     * Hosts written in the document that Grant would call: environment health checks, and webhook channels
-     * whose URL is their target rather than kept in a secret. One whose host the text does not settle is
-     * shown as written. Webhook channels whose URL is in a secret are in `webhooks`. `http.request` buttons
-     * and remote input options (`remoteOptions`) go to their connection's host.
+     * Hosts written in the document that Grant would call: environment health checks. One whose host the text
+     * does not settle is shown as written. No channel's target is among them: one that holds a URL is refused
+     * and shown to no one. Webhook channels whose URL is in a secret are in `webhooks`. `http.request`
+     * buttons and remote input options (`remoteOptions`) go to their connection's host.
      */
     hosts: string[]
     /** Who may press each button: project roles, people and groups. */
@@ -144,12 +143,6 @@ export function importRisks(config: ProjectConfig): ImportRisks {
     for (const environment of config.environments) {
         if (environment.health.kind === 'http') {
             call(environment.health.url)
-        }
-    }
-
-    for (const channel of config.channels) {
-        if (postsToWebhook(channel) && !targetIsSecretName(channel)) {
-            call(channel.target)
         }
     }
 

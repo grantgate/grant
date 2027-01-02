@@ -213,6 +213,20 @@ describe('exporting a project over HTTP', () => {
         ])
     })
 
+    it('never hands out a URL written as a channel’s target, whatever is chosen', async () => {
+        const document = structuredClone(shop) as Record<string, any>
+        const url = 'https://chat.googleapis.com/v1/spaces/A/messages?key=k-31&token=t-31'
+        document.channels = [{ id: 'team', kind: 'google_chat', connection: GITHUB, target: url }]
+        await published(document)
+
+        const response = await exporting(person('admin'), { choices: {} })
+        const envelope = await json(response)
+
+        expect(response.status).toBe(200)
+        expect(JSON.stringify(envelope)).not.toMatch(/k-31|t-31/)
+        expect(envelope.document.channels[0].target).toBe('${CHANNEL_TEAM_TARGET}')
+    })
+
     it('says what a template lacks, as import would', async () => {
         await published()
         const admin = person('admin')

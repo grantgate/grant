@@ -3,6 +3,7 @@
 // (`actions[ota].label`); `pointer` keeps the raw segments so the builder can focus the field.
 
 import { type Joined, joined, said, type Words } from '@grantgate/words'
+import { holdsUrl } from './url.ts'
 
 export type Severity = 'error' | 'warning'
 export type Segment = string | number
@@ -50,7 +51,10 @@ export function identityOf(item: unknown): string | undefined {
     return undefined
 }
 
-/** `actions[ota].guards.run`: array items by identity where they have one, by index otherwise. */
+/**
+ * `actions[ota].guards.run`: array items by identity where they have one, by index otherwise. An identity that
+ * holds a URL is told by index too: a path is shown and logged, and a URL may be a credential.
+ */
 export function formatPath(document: unknown, pointer: readonly Segment[]): string {
     let out = ''
     let current: unknown = document
@@ -70,7 +74,7 @@ export function formatPath(document: unknown, pointer: readonly Segment[]): stri
             } catch {
                 // Invalid raw data may not have a usable identity. The pointer still identifies the field.
             }
-            out += `[${identity && identity.length <= 120 ? identity : segment}]`
+            out += `[${identity && identity.length <= 120 && !holdsUrl(identity) ? identity : segment}]`
             current = item
         } else {
             out += out === '' ? segment : `.${segment}`

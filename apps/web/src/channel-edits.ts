@@ -2,7 +2,7 @@
 // What the builder writes of a channel (03 §10): a new one, what was changed of one, and why a target cannot
 // work. The id is made from the name once, as routes, actions and cards go by it.
 
-import { PLACEHOLDER, postsToWebhook } from '@grantgate/config-model'
+import { targetFault } from '@grantgate/config-model'
 import { idFor } from './action-new.ts'
 import { member } from './draft-document.ts'
 import { asWritten, type Item, textOf } from './environment-facts.ts'
@@ -31,23 +31,13 @@ export const heldOf = (channel: Item | undefined): Held => ({
     timezone: textOf(channel?.timezone)
 })
 
-/** A secret's name, as a configuration takes it (03 §11). */
-const SECRET_NAME = /^[A-Z][A-Z0-9_]{0,63}$/
-/** A Google Chat space's name, as the connector takes it. */
-const SPACE = /^spaces\/[A-Za-z0-9_-]+$/
-
 export type TargetProblem = 'give' | 'url' | 'secret' | 'space'
 
 /** Why nothing could be posted to `target`; a placeholder is filled in on import, and stands. */
 export function targetProblem({ kind, mode, target }: Held): TargetProblem | undefined {
     const written = target.trim()
-    if (!written) return 'give'
-    // A URL may hold its own key: in no kind, and no way of posting, is one written into a configuration.
-    if (written.includes('://')) return 'url'
-    if (PLACEHOLDER.test(written)) return undefined
-    if (postsToWebhook({ kind, mode })) return SECRET_NAME.test(written) ? undefined : 'secret'
 
-    return kind === 'google_chat' && !SPACE.test(written) ? 'space' : undefined
+    return written ? targetFault({ kind, mode, target: written }) : 'give'
 }
 
 /**

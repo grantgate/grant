@@ -2,6 +2,17 @@
 // Small helpers for JSON documents. This package targets plain ES2023 (no DOM or Node types), so the Web
 // APIs it relies on, which browsers, Node and Workers all provide, are typed here.
 
+/** A key of a value that may be anything. */
+export const field = (value: unknown, name: string) =>
+    value && typeof value === 'object' ? (value as Record<string, unknown>)[name] : undefined
+
+/** A list in a value that may be anything; empty where there is none. */
+export const list = (value: unknown, name: string) => {
+    const found = field(value, name)
+
+    return Array.isArray(found) ? found : []
+}
+
 /** Deep copy of a JSON value. Config documents hold only JSON, so a round trip is exact. */
 export const cloneJson = <T>(value: T): T => (value === undefined ? value : JSON.parse(JSON.stringify(value)))
 

@@ -1,7 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 // Contract between Grant and its connectors (.plan/11).
 
-export { PROJECT_ROLES, type ProjectRole } from '@grantgate/config-model'
+export {
+    GOOGLE_CHAT_SPACE,
+    holdsUrl,
+    PROJECT_ROLES,
+    type ProjectRole,
+    VAR_NAME
+} from '@grantgate/config-model'
 // What a connector says to a person, by id, so that a page can say it in another language.
 export { type Joined, joined, type Sentence, said, type Words } from '@grantgate/words'
 export * from './crypto.ts'
@@ -32,6 +38,5 @@ export {
     type TransportResponse
 } from './egress/safe-fetch.ts'
 export * from './errors.ts'
-export { holdsAddress } from './target.ts'
 export { type Interpolation, templatePieces, textAround } from './template.ts'
 export * from './types.ts'

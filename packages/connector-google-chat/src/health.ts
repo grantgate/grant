@@ -8,8 +8,9 @@ import {
     type ConnectorContext,
     checkFailure,
     type HealthCheck,
-    holdsAddress,
+    holdsUrl,
     said,
+    VAR_NAME,
     type Words
 } from '@grantgate/connector-sdk'
 import { CHAT_API, type ChatClient, jsonObject, SPACE } from './client.ts'
@@ -33,12 +34,20 @@ export interface Target extends ChannelTarget {
     usedBy: string[]
 }
 
+/** Whether a target is what its mode takes: the name of a secret, or of a space. */
+export const takes = ({ mode, address }: ChannelTarget) =>
+    mode === 'webhook' ? VAR_NAME.test(address) : SPACE.test(address)
+
 /**
- * The id the notifier's health gives the check of a target. Targets that hold an address share one, which
- * quotes none of them.
+ * The id the notifier's health gives the check of a target. The id quotes only a target that is what its mode
+ * takes: those that hold a URL share one, and so do the others.
  */
-export const checkOf = ({ mode, address }: ChannelTarget) =>
-    `${mode === 'webhook' ? 'webhook' : 'space'}:${holdsAddress(address) ? '(address)' : address}`
+export const checkOf = (target: ChannelTarget) => {
+    const { mode, address } = target
+    const shown = holdsUrl(address) ? '(url)' : takes(target) ? address : '(unfit)'
+
+    return `${mode === 'webhook' ? 'webhook' : 'space'}:${shown}`
+}
 
 /** A sentence said before what a failure says of itself: each named where it can be. */
 export function led(

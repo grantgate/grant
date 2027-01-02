@@ -221,7 +221,7 @@ describe('the channels that send through the connection', () => {
     const channelChecks = async (checks: Awaited<ReturnType<typeof test>>) =>
         checks.filter(({ id }) => id.startsWith('space:') || id.startsWith('webhook:'))
 
-    it('quotes no address written as a target, and says which channels have one', async () => {
+    it('quotes no URL written as a target, and says which channels have one', async () => {
         const url = (key: string) => `https://chat.googleapis.com/v1/spaces/A/messages?key=${key}&token=t-31`
         const context = await setUp()
 
@@ -238,12 +238,12 @@ describe('the channels that send through the connection', () => {
             id,
             status: 'fail',
             message: expect.stringMatching(
-                new RegExp(`^An address is written as the target of a channel.*Used by ${channels}\\.$`)
+                new RegExp(`^A URL is written as the target of a channel.*Used by ${channels}\\.$`)
             )
         })
         expect(await channelChecks(checks)).toEqual([
-            told('space:(address)', 'web/releases, api/releases'),
-            told('webhook:(address)', 'web/ops')
+            told('space:(url)', 'web/releases, api/releases'),
+            told('webhook:(url)', 'web/ops')
         ])
         expect(JSON.stringify(checks)).not.toMatch(/k-3|t-31/)
         expect(context.http.recorder.requests.map(({ url }) => url).join()).not.toMatch(/k-3|t-31/)

@@ -24,6 +24,7 @@ import {
     protectedScope,
     type Segment,
     summarizeChanges,
+    targetIssues,
     validateReferences,
     type Written
 } from '@grantgate/config-model'
@@ -495,6 +496,10 @@ function checkDocument(document: unknown, context: ConfigCheckContext, cap: Patt
         })
         report(configIssue(config, 'CFG-720', ['channels', index, 'target'], why, undefined, 'warning'))
     }
+
+    // A URL is a credential in plain sight, so it is refused; a wrong shape only leaves its channel without
+    // cards. A file or a draft being moved is newly written, so there both are refused.
+    for (const issue of targetIssues(config, { refuse: context.transfer ?? false })) report(issue)
 
     for (const expression of expressionsOf(config)) {
         const { pointer, source, context } = expression

@@ -265,6 +265,24 @@ describe('a connection’s check, kept as it was said', () => {
         expect(shownWords(words, 'message', english.text)).toMatchObject(english)
     })
 
+    // What an earlier release stored under a sentence that has changed, until the next test of the connection.
+    it('says a stored finding in today’s words, and in its English where the sentence is gone', async () => {
+        await chooseLocale('th')
+        const changed = {
+            message: [{ id: 'google_chat.check.not_a_space', params: { space: 'team-room' } }]
+        }
+        const gone = { message: [{ id: 'google_chat.check.address_target' }] }
+
+        const shown = shownCheck(changed, 'team-room is not a Google Chat space name.')
+
+        expect(shown).toMatchObject({ text: expect.stringContaining('ชื่อ space'), lang: undefined })
+        expect(shown.text).not.toContain('team-room')
+        expect(shownCheck(gone, 'A channel has an address as its target.')).toEqual({
+            text: 'A channel has an address as its target.',
+            lang: 'en'
+        })
+    })
+
     it('is its English whole where only what to do cannot be read', async () => {
         await chooseLocale('th')
         const words = { message: [one], hint: 5 } as unknown as Parameters<typeof shownCheck>[0]

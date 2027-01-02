@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // What is told of a test card, for the audit log.
 
-import { type Channel, VAR_NAME } from '@grantgate/config-model'
-import { holdsAddress } from '@grantgate/connector-sdk'
+import { type Channel, targetFault } from '@grantgate/config-model'
 import type { TestAnswer } from './channel-test-send.ts'
 import type { Caller } from './client-ip.ts'
 
@@ -25,7 +24,7 @@ export type ChannelTestEvent = {
  */
 export function wentTo(channel: Channel, outcome: TestAnswer['outcome']) {
     const { connection, target, mode = 'app' } = channel
-    const named = mode === 'webhook' ? VAR_NAME.test(target) : !holdsAddress(target)
+    const named = targetFault(channel) === undefined
 
     return outcome === 'failed' || !named ? {} : { connection, mode, target }
 }

@@ -10,7 +10,6 @@ import {
     type ExportEnvelope,
     holdsSecretDefault,
     type PlaceholderDeclaration,
-    postsToWebhook,
     REPO_EXECUTORS,
     targetIsSecretName
 } from './export.ts'
@@ -18,6 +17,7 @@ import type { Segment } from './issues.ts'
 import { cloneJson, walkJson } from './json.ts'
 import { VAR_NAME } from './primitives.ts'
 import type { ProjectConfig } from './schema.ts'
+import { postsToWebhook, targetFault } from './target.ts'
 
 /** Which values become placeholders, besides connections, which always do. */
 export interface ExportChoices {
@@ -220,16 +220,18 @@ export function buildExport(config: ProjectConfig, options: ExportOptions): Buil
 
     // ── values the person chose, or every one a template must not carry ──
     for (const channel of document.channels) {
+        // A URL or a token written as the target is a credential: what the channel does not take, in either
+        // mode, never leaves, chosen or not.
+        const faulted = targetFault(channel) !== undefined
         // The name of the secret holding a webhook URL: nothing to hide, and a value typed for it would be
         // the URL itself, its token in plain text.
-        if (targetIsSecretName(channel)) {
+        if (!faulted && targetIsSecretName(channel)) {
             continue
         }
 
-        // A webhook URL written as the target is a credential: it never leaves, chosen or not.
         const credential = postsToWebhook(channel)
 
-        if (!credential && !template && !choices.channelTargets) {
+        if (!faulted && !credential && !template && !choices.channelTargets) {
             continue
         }
 
