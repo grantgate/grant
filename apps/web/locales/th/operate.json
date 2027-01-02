@@ -835,7 +835,7 @@
         "scopeNoUse": "{scope} (ยังไม่มีผลอะไรตอนนี้)",
         "revokeQuestion": "เพิกถอน {name}? Pipeline ที่ใช้จะหยุดทำงานทันที",
         "showOlderTokens": "แสดง token ที่เก่ากว่า",
-        "passkeyHost": "Passkey ต้องใช้ชื่อโฮสต์ และ Grant เปิดอยู่ที่ที่อยู่ {host} เปิด Grant ที่ชื่อโฮสต์ หรือขอให้ผู้ดูแลกำหนดให้",
+        "passkeyHost": "Passkey ต้องใช้ชื่อโฮสต์ แต่ตอนนี้เปิด Grant ด้วยที่อยู่ {host} ให้เปิด Grant ด้วยชื่อโฮสต์ หรือขอให้ผู้ดูแลกำหนดให้",
         "passkeyHttps": "Passkey ต้องใช้ https (หรือ localhost) เปิด Grant ผ่าน https หรือขอให้ผู้ดูแลให้บริการแบบนั้น",
         "stepDone": "เสร็จ"
     },

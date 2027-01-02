@@ -343,6 +343,30 @@ describe('the values a project keeps of its secrets', () => {
         expect(labelled(DELETE)).toBeNull()
     })
 
+    it.each([
+        ['the project keeps one', [VALUE], []],
+        ['the connection keeps one', [], ['DEPLOY_KEY']],
+        ['none is kept', [], []]
+    ])('say that no run goes through a connection turned off where %s', async (_, items, secrets) => {
+        server.connections = [
+            connectionAt({
+                id: HTTP,
+                kind: 'http',
+                name: 'Deploy API',
+                status: 'disabled',
+                secrets: kept(...secrets)
+            })
+        ]
+        listed({ items, connections: [{ ...API, secrets }] })
+        await open()
+
+        expect(line('Deploy API is turned off, so no run is sent through it.')?.className).toContain('fault')
+        expect(row('DEPLOY_KEY')).not.toContain('A run uses')
+        expect(row('DEPLOY_KEY')).not.toContain('A run has nothing')
+        // It can still be set, for when the connection is turned on again.
+        expect(row('DEPLOY_KEY')).toContain(items.length ? 'Replace the value' : 'Set')
+    })
+
     it('are only deleted for a connection the project may no longer use, and said to go nowhere', async () => {
         connected()
         listed({ items: [VALUE], connections: [{ ...API, allowed: false }] })

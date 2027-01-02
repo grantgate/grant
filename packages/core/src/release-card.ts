@@ -226,17 +226,20 @@ type NamePath = ReadonlyArray<string | number>
  */
 export type UnknownNames = (path: NamePath) => boolean
 
+/** By its prototype: a map may hold a `constructor` of its own, as the id of an environment. */
+const isMap = (value: unknown): value is object =>
+    typeof value === 'object' && value !== null && Object.getPrototypeOf(value) === Object.prototype
+
 /** Whether a map stands at `path`, reached through maps only: that much is always known. */
 function isThere(scope: unknown, path: NamePath) {
     let value = scope
 
     for (const key of path) {
-        if ((value as object | undefined)?.constructor !== Object || !Object.hasOwn(value as object, key))
-            return false
+        if (!isMap(value) || !Object.hasOwn(value, key)) return false
         value = (value as Record<string, unknown>)[key]
     }
 
-    return (value as object | undefined)?.constructor === Object
+    return isMap(value)
 }
 
 /**
@@ -283,9 +286,9 @@ function without(scope: object, paths: readonly NamePath[]): Record<string, unkn
 
             if (!rest) return [[key, value]]
             // Only a map can lose a part of itself: anything else goes whole.
-            const map = rest.every((path) => path.length > 0) && value?.constructor === Object
+            const map = rest.every((path) => path.length > 0) && isMap(value)
 
-            return map ? [[key, failing(without(value as object, rest), rest)]] : []
+            return map ? [[key, failing(without(value, rest), rest)]] : []
         })
     )
 }

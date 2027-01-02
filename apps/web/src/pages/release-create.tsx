@@ -360,7 +360,8 @@ function ReleaseForm({
                     key={`${type.id} ${field.key}`}
                     field={field}
                     value={own.get(field.key) ?? ''}
-                    mistake={mistakes[field.key]}
+                    // A key such as `constructor` is not a mistake every plain object has.
+                    mistake={Object.hasOwn(mistakes, field.key) ? mistakes[field.key] : undefined}
                     busy={busy}
                     onChange={unlessSending((value: string) =>
                         setTyped((before) => new Map(before).set(`${type.id} ${field.key}`, value))

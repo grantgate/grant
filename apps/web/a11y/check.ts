@@ -255,7 +255,8 @@ async function visit(browser: Browser, state: State, locale: string, width: keyo
     })
     context.setDefaultTimeout(PATIENCE)
     await context.addInitScript((value) => localStorage.setItem('grant-locale', value), locale)
-    await context.addInitScript(quietStream)
+    // A refused stream is asked of the fake server like everything else.
+    if (state.stream !== 'refused') await context.addInitScript(quietStream)
     await context.route('**/*', serve(state, unknown))
     const page = await context.newPage()
     // The data is of one time, so the page is too: what has run out stays so, whatever the day.

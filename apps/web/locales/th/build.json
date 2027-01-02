@@ -1725,7 +1725,7 @@
         "secretReplaceTitle": "แทนที่ {name}",
         "secretDeleteTitle": "ลบ {name} ใช่ไหม",
         "secretSetBody": "ค่านี้ส่งไปที่ {address} ผ่าน {connection} เท่านั้น และอ่านกลับมาไม่ได้อีก",
-        "secretSetUnaddressed": "ค่านี้ส่งไปที่ที่อยู่ของ {connection} เท่านั้น และอ่านกลับมาไม่ได้อีก",
+        "secretSetUnaddressed": "ค่านี้ส่งไปยังที่อยู่ของ {connection} เท่านั้น และอ่านกลับมาไม่ได้อีก",
         "secretNameRefused": "เก็บค่าด้วยชื่อนี้ไม่ได้ ชื่อต้องเป็นตัวพิมพ์ใหญ่ ตัวเลข และ _ ขึ้นต้นด้วยตัวอักษร ยาวไม่เกิน 64 ตัว",
         "secretField": "ค่า",
         "secretSave": "บันทึก",
@@ -1740,6 +1740,7 @@
         "hookNotAllowed": "โปรเจกต์นี้ใช้ Connection นี้ไม่ได้แล้ว จึงไม่มีการ์ดโพสต์ตามที่อยู่นี้ ลบได้ หรือขอให้เจ้าของหรือผู้ดูแลองค์กรอนุญาตโปรเจกต์นี้",
         "hookShut": "โปรเจกต์นี้ใช้ Connection นี้ไม่ได้แล้ว จึงไม่มีการ์ดส่งผ่าน ขอให้เจ้าของหรือผู้ดูแลองค์กรอนุญาตโปรเจกต์นี้",
         "hookOff": "{connection} ถูกปิดไว้ จึงไม่มีการ์ดส่งผ่าน",
+        "secretOff": "{connection} ถูกปิดไว้ จึงไม่มี Run ส่งผ่าน",
         "hookWho": "มีเพียงผู้ดูแลโปรเจกต์ หรือเจ้าของหรือผู้ดูแลองค์กรที่ตั้งหรือลบได้",
         "hookSet": "ตั้งที่อยู่ webhook",
         "hookReplace": "เปลี่ยนที่อยู่ webhook",
@@ -1794,10 +1795,10 @@
         "target": {
             "none": "ยังไม่มีปลายทาง",
             "space": "Space {space}",
-            "secret": "ที่อยู่ webhook ใน secret {name}",
+            "secret": "ที่อยู่ webhook ใน Secret {name}",
             "noButtons": "webhook รับการกดปุ่มไม่ได้ การ์ดจึงไม่มีปุ่มที่สั่งงาน",
             "aUrl": "URL",
-            "url": "นี่คือ URL และที่อยู่ webhook มี key อยู่ในตัว ให้ใส่ชื่อ เช่น RELEASE_HOOK_URL ที่นี่ แล้วเก็บที่อยู่ webhook ด้วยชื่อนั้น ในหน้า Secret หรือใน secret ของ Connection",
+            "url": "นี่คือ URL และที่อยู่ webhook มี key อยู่ในตัว ให้ใส่ชื่อ เช่น RELEASE_HOOK_URL ที่นี่ แล้วเก็บที่อยู่ webhook ด้วยชื่อนั้น ในหน้า Secret หรือใน Secret ของ Connection",
             "urlSpace": "นี่คือ URL ซึ่งอาจมี key อยู่ ให้ใส่ชื่อ space ที่นี่ เช่น spaces/AAAA",
             "unshown": "ไม่แสดง",
             "storedSecret": "ค่าที่เขียนไว้ไม่ใช่ชื่อ Secret จึงไม่มีการ์ดส่งไป ให้ใส่ชื่อที่นี่ เช่น RELEASE_HOOK_URL แล้วเก็บที่อยู่ webhook ด้วยชื่อนั้น",
@@ -1854,8 +1855,8 @@
             "webhookWhat": "ใช้แค่ที่อยู่ webhook การ์ดไม่มีปุ่มที่สั่งงาน ผู้ใช้ต้องเปิด Grant",
             "space": "Space",
             "spaceHelp": "ชื่อของ space เช่น spaces/AAAA ดูได้จากที่อยู่ของ space ใน Google Chat การทดสอบ Connection จะแสดง space ที่ app อยู่",
-            "secret": "secret ที่เก็บที่อยู่ webhook",
-            "secretHelp": "ใส่ชื่อ เช่น RELEASE_HOOK_URL ห้ามเขียนตัวที่อยู่ webhook ที่นี่ ที่อยู่ webhook เก็บด้วยชื่อนี้ได้สองที่ คือหน้า Secret ของโปรเจกต์ หรือ secret ของ Connection",
+            "secret": "Secret ที่เก็บที่อยู่ webhook",
+            "secretHelp": "ใส่ชื่อ เช่น RELEASE_HOOK_URL ห้ามเขียนตัวที่อยู่ webhook ที่นี่ ที่อยู่ webhook เก็บด้วยชื่อนี้ได้สองที่ คือหน้า Secret ของโปรเจกต์ หรือ Secret ของ Connection",
             "keptHere": "โปรเจกต์นี้เก็บที่อยู่ webhook ไว้ด้วยชื่อนี้",
             "keptThere": "{connection} เก็บที่อยู่ webhook ไว้ด้วยชื่อนี้",
             "keptNowhere": "ยังไม่มีที่อยู่ webhook เก็บไว้ด้วยชื่อนี้ บันทึก Channel ตอนนี้ได้เลย ผู้ที่ตั้งที่อยู่ในหน้า Secret ได้คือผู้ดูแลโปรเจกต์ หรือเจ้าของหรือผู้ดูแลองค์กร",
@@ -1864,7 +1865,7 @@
             "address": "ปลายทาง",
             "target": {
                 "give": "ระบุปลายทางที่จะโพสต์",
-                "secret": "ชื่อ secret เป็นตัวพิมพ์ใหญ่ ตัวเลข และ _ เช่น RELEASE_HOOK_URL",
+                "secret": "ชื่อ Secret เป็นตัวพิมพ์ใหญ่ ตัวเลข และ _ เช่น RELEASE_HOOK_URL",
                 "space": "ชื่อ space ขึ้นต้นด้วย spaces/ เช่น spaces/AAAA"
             },
             "language": "ภาษาของการ์ด",
@@ -1906,7 +1907,7 @@
             "lost": "Grant ไม่ได้ตอบกลับ จึงไม่ทราบว่าการ์ดถูกส่งหรือไม่ ดูในแชตก่อนส่งอีกครั้ง",
             "retryAfter": "ส่งใหม่ได้ในอีก {count} วินาที",
             "publishFirst": "Publish Channel นี้ก่อนจึงจะส่งการ์ดทดสอบได้ เพราะโปรเจกต์นี้มี Environment ที่เป็น Protected",
-            "noName": "ใส่ชื่อ secret เช่น RELEASE_HOOK_URL ให้ Channel ก่อนจึงจะส่งการ์ดทดสอบได้",
+            "noName": "ใส่ชื่อ Secret เช่น RELEASE_HOOK_URL ให้ Channel ก่อนจึงจะส่งการ์ดทดสอบได้",
             "noAddress": "ยังไม่มีที่อยู่ webhook เก็บไว้ในชื่อ {name} จึงยังส่งการ์ดทดสอบไม่ได้",
             "askForAddress": "ยังไม่มีที่อยู่ webhook เก็บไว้ในชื่อ {name} จึงยังส่งการ์ดทดสอบไม่ได้ ผู้ที่ตั้งได้ในหน้า Secrets คือผู้ดูแลโปรเจกต์ หรือเจ้าของหรือผู้ดูแลองค์กร"
         }

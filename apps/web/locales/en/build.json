@@ -1740,6 +1740,7 @@
         "hookNotAllowed": "This project may no longer use this connection, so no card is posted to this URL. Delete it, or ask an owner or admin of the organization to allow the project.",
         "hookShut": "This project may no longer use this connection, so no card is sent through it. Ask an owner or admin of the organization to allow the project.",
         "hookOff": "{connection} is turned off, so no card is sent through it.",
+        "secretOff": "{connection} is turned off, so no run is sent through it.",
         "hookWho": "Only a project admin, or an owner or admin of the organization, can set or delete it.",
         "hookSet": "Set the webhook URL",
         "hookReplace": "Replace the webhook URL",

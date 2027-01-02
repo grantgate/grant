@@ -7,6 +7,8 @@ import type { Page } from 'playwright-core'
 export interface State {
     /** Nobody is signed in. */
     signedOut?: boolean
+    /** The stream of what changes is refused, as where there are too many. */
+    stream?: 'refused'
     setupRequired?: boolean
     /** A person who may only look, and not the owner of the organization. */
     readOnly?: boolean

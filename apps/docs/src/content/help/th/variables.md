@@ -1,7 +1,7 @@
 ---
 
-title: Variable และ secret
-summary: ค่าที่ Action, Rule, Route และการ์ดใช้ร่วมกัน และชื่อของ secret ที่อ่าน
+title: Variable และ Secret
+summary: ค่าที่ Action, Rule, Route และการ์ดใช้ร่วมกัน และชื่อของ Secret ที่อ่าน
 related: [variable.key, secret.name]
 ---
 
@@ -14,7 +14,7 @@ Variable คือค่าที่เขียนครั้งเดีย�
 project.vars.STORE_URL
 ```
 
-Variable **ไม่ใช่ความลับ** ทุกคนในองค์กรอ่านได้ และทุกรุ่นเก็บค่าไว้ รหัสผ่าน Token หรือ key ให้ใช้ [secret](secret.name)
+Variable **ไม่ใช่ความลับ** ทุกคนในองค์กรอ่านได้ และทุกรุ่นเก็บค่าไว้ รหัสผ่าน Token หรือ key ให้ใช้ [Secret](secret.name)
 
 โปรเจกต์หนึ่งมี Variable ได้ไม่เกิน 100 ตัว แต่ละตัวบอกว่ามีอะไรอ่าน จึงรู้ว่าการแก้จะกระทบอะไร
 

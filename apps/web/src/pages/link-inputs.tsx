@@ -94,7 +94,7 @@ export function inputValues(fields: LinkInput[], touched: Filled): RunInputs | u
             else if (field.type !== 'datetime') values[field.key] = value
             // A configured moment left alone goes as written, when the server takes it as written: the
             // control holds local time, to the second. Any other goes as the control shows it.
-            else if (touched[field.key] === undefined && rfc3339.safeParse(field.default).success) {
+            else if (!Object.hasOwn(touched, field.key) && rfc3339.safeParse(field.default).success) {
                 values[field.key] = String(field.default)
             } else if (isMoment(value)) values[field.key] = new Date(value).toISOString()
         }
