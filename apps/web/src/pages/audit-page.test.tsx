@@ -172,6 +172,28 @@ describe('the Audit page', () => {
         expect(labels.filter((each) => /reason/i.test(each ?? ''))).toEqual([])
     })
 
+    it('names what a test card’s entry keeps, and says in words what became of it', async () => {
+        server.permissions = ['audit.read']
+        const where = { connection: 'c-1', mode: 'webhook', target: 'ROOM_HOOK' }
+        server.audit = [
+            item({
+                action: 'channel.tested',
+                subject: { type: 'channel', id: 'releases' },
+                payload: { outcome: 'unknown', ...where }
+            })
+        ]
+
+        await render('/audit')
+        await settle()
+        await press('Details')
+
+        const read = (tag: string) => [...container.querySelectorAll(tag)].map((each) => each.textContent)
+        expect(read('dt')).toEqual(expect.arrayContaining(['Outcome', 'Connection id', 'Mode', 'Target']))
+        expect(read('dd')).toEqual(
+            expect.arrayContaining(['not known whether the card arrived', 'c-1', 'webhook', 'ROOM_HOOK'])
+        )
+    })
+
     it('leaves the two caller fields out for a project reader', async () => {
         server.permissions = []
         server.projectPermissions = ['audit.read']

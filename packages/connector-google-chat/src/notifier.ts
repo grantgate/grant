@@ -165,9 +165,8 @@ export function googleChatNotifier(
 
         if (target.mode === 'webhook') {
             const url = (await ctx.secrets.get(target.address)).trim()
-            const match = WEBHOOK.exec(url)
 
-            if (!match) {
+            if (!WEBHOOK.test(url)) {
                 throw invalid(
                     `The secret ${target.address} is not a Google Chat incoming webhook URL.`,
                     WEBHOOK_FROM.hint
@@ -177,7 +176,8 @@ export function googleChatNotifier(
             const response = await client.call('POST', reply ? `${url}&${reply}` : url, {
                 body,
                 operation: 'google_chat.webhook',
-                what: match[1] as string,
+                // By the secret's name: what is cut out of its value is not for errors and logs.
+                what: target.address,
                 auth: false
             })
             // Webhook messages cannot be updated (20.9): the ref says so, so core falls back (CARD-300).

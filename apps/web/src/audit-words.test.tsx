@@ -11,6 +11,7 @@ import {
     AUDIT_ACTION_LABELS,
     AUDIT_GROUPS,
     AUDIT_SENTENCE_KEYS,
+    AuditSentence,
     actionLabelKey,
     actorText,
     isOrgRole,
@@ -71,6 +72,27 @@ describe('the sentences of the audit catalogue', () => {
 
         expect(said(item.payload)).toBe('the secret API_TOKEN')
         expect(said({})).toBe('a secret')
+    })
+
+    it.each([
+        ['sent', 'the card was sent'],
+        ['failed', 'the card was not sent'],
+        ['unknown', 'not known whether the card arrived'],
+        [undefined, 'not known whether the card arrived']
+    ])('says of a test card what became of it: %s', (outcome, words) => {
+        const item: AuditItem = {
+            id: 'a-1',
+            at: '2026-12-20T09:00:00.000Z',
+            action: 'channel.tested',
+            actor: { type: 'user', id: 'u-sam', name: 'Sam' },
+            subject: { type: 'channel', id: 'releases' },
+            project: null,
+            payload: outcome === undefined ? {} : { outcome }
+        }
+
+        const sentence = renderToStaticMarkup(<AuditSentence item={item} />)
+
+        expect(sentence).toContain(`tested channel releases: ${words}`)
     })
 
     it('has no sentence for an action outside the catalogue', () => {

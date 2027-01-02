@@ -291,6 +291,26 @@ describe('the audit recorder', () => {
         }
     })
 
+    it('keeps of a test card its channel, what became of it and where it went', async () => {
+        const tested = {
+            type: 'channel.tested',
+            orgId: org,
+            projectId,
+            channelId: 'releases',
+            actor,
+            ...caller
+        }
+        const where = { connection: otherId, mode: 'webhook', target: 'ROOM_HOOK' } as const
+
+        await event({ ...tested, ...where, outcome: 'sent' } as AuditEvent)
+        await event({ ...tested, outcome: 'failed' } as AuditEvent)
+
+        const subject = { subjectType: 'channel', subjectId: 'releases', projectId }
+        expect(rows.map((row) => row.action)).toEqual(['channel.tested', 'channel.tested'])
+        expect(rows[0]).toMatchObject(subject)
+        expect(rows.map((row) => row.payload)).toEqual([{ outcome: 'sent', ...where }, { outcome: 'failed' }])
+    })
+
     it('gives each action the subject and payload that tell its story', async () => {
         const by = (type: AuditEvent['type']) => events.find((each) => each.type === type) as AuditEvent
 

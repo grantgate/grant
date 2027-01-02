@@ -75,6 +75,7 @@
         "connectionDeleted": "Connection deleted",
         "secretWritten": "Secret set",
         "secretDeleted": "Secret removed",
+        "channelTested": "Test card",
         "tokenCreated": "Token created",
         "tokenRevoked": "Token revoked",
         "legacySettingsSaved": "Older route settings saved",
@@ -114,6 +115,7 @@
         "connectionDeleted": "{actor} deleted {connection}",
         "secretWritten": "{actor} set {secret}",
         "secretDeleted": "{actor} removed {secret}",
+        "channelTested": "{actor} tested channel {channel}: {outcome}",
         "tokenCreated": "{actor} created {token}",
         "tokenRevoked": "{actor} revoked {token}",
         "legacySettingsSaved": "{actor} saved the settings of the older release route",
@@ -130,6 +132,11 @@
     },
     "gone": {
         "user": "someone who is no longer here"
+    },
+    "testOutcome": {
+        "sent": "the card was sent",
+        "failed": "the card was not sent",
+        "unknown": "not known whether the card arrived"
     },
     "generic": {
         "project": "a project",
@@ -207,6 +214,9 @@
         "became": "changed to",
         "on": "on",
         "off": "off",
+        "outcome": "Outcome",
+        "mode": "Mode",
+        "target": "Target",
         "tag": "Tag",
         "none": "none"
     },

@@ -6,7 +6,7 @@ import type { TFunction } from 'i18next'
 import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { AuditItem } from '../api.ts'
-import { actorName, orgRoleNode, rolesNode, subjectName } from '../audit-words.tsx'
+import { actorName, orgRoleNode, rolesNode, subjectName, testOutcome } from '../audit-words.tsx'
 import { timeText } from './shown.ts'
 
 type AuditT = TFunction<'audit'>
@@ -121,7 +121,14 @@ function payloadLabel(key: string, t: AuditT): ReactNode {
         case 'projectId':
             return t('payload.projectId')
         case 'connectionId':
+        case 'connection':
             return t('payload.connectionId')
+        case 'outcome':
+            return t('payload.outcome')
+        case 'mode':
+            return t('payload.mode')
+        case 'target':
+            return t('payload.target')
         case 'secretsWritten':
             return t('payload.secretsWritten')
         case 'secretsRemoved':
@@ -173,6 +180,8 @@ function payloadValue(key: string, value: unknown, action: string, t: AuditT): R
             return ORG_ROLE_ACTIONS.has(action) ? orgRoleNode(value, t) : rolesNode(value, t)
         case 'role':
             return orgRoleNode(value, t)
+        case 'outcome':
+            return action === 'channel.tested' ? testOutcome(value, t) : jsonNode(value)
         case 'scopes':
         case 'secretsWritten':
         case 'secretsRemoved':
@@ -201,6 +210,9 @@ function payloadValue(key: string, value: unknown, action: string, t: AuditT): R
         case 'actionId':
         case 'environmentId':
         case 'releaseTag':
+        case 'connection':
+        case 'mode':
+        case 'target':
             return typeof value === 'string' || typeof value === 'number' ? (
                 <>{String(value)}</>
             ) : (

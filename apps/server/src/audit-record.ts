@@ -7,6 +7,7 @@ import { createHash } from 'node:crypto'
 import type { AuthConfig } from '@grantgate/auth'
 import type { Clock, IdGenerator } from '@grantgate/core'
 import { AUDIT_ACTOR_TYPES, type AuditActorType, type AuditStore } from '@grantgate/db'
+import type { ChannelTestEvent } from './channel-test-event.ts'
 import { type Caller, MAX_USER_AGENT } from './client-ip.ts'
 import type { ConnectionEvent, ConnectionLimitEvent } from './connections.ts'
 import type { InvitationEvent } from './invitations.ts'
@@ -52,6 +53,7 @@ export type AuditEvent =
     | ConnectionEvent
     | ConnectionLimitEvent
     | ProjectSecretEvent
+    | ChannelTestEvent
     | TokenEvent
     | LegacyReleaseEvent
     | RunAuditEvent
@@ -315,6 +317,23 @@ function described(event: AuditEvent): {
                 subjectId: event.releaseId,
                 projectId: event.projectId,
                 payload: { tag: event.tag, source: event.source }
+            }
+        case 'channel.tested':
+            return {
+                orgId: event.orgId,
+                actor: event.actor,
+                subjectType: 'channel',
+                // The channel's id in the configuration.
+                subjectId: event.channelId,
+                projectId: event.projectId,
+                payload: {
+                    outcome: event.outcome,
+                    ...(event.target !== undefined && {
+                        connection: event.connection,
+                        mode: event.mode,
+                        target: event.target
+                    })
+                }
             }
         default: {
             const unknown: never = event

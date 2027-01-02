@@ -75,6 +75,7 @@
         "connectionDeleted": "ลบ Connection",
         "secretWritten": "ตั้ง Secret",
         "secretDeleted": "ลบ Secret",
+        "channelTested": "การ์ดทดสอบ",
         "tokenCreated": "สร้าง Token",
         "tokenRevoked": "เพิกถอน Token",
         "legacySettingsSaved": "บันทึกการตั้งค่าเส้นทางเก่า",
@@ -114,6 +115,7 @@
         "connectionDeleted": "{actor} ลบ {connection}",
         "secretWritten": "{actor} ตั้งค่า {secret}",
         "secretDeleted": "{actor} ลบ {secret}",
+        "channelTested": "{actor} ทดสอบ Channel {channel}: {outcome}",
         "tokenCreated": "{actor} สร้าง {token}",
         "tokenRevoked": "{actor} เพิกถอน {token}",
         "legacySettingsSaved": "{actor} บันทึกการตั้งค่าของเส้นทางรับ Release แบบเก่า",
@@ -130,6 +132,11 @@
     },
     "gone": {
         "user": "คนที่ไม่อยู่ที่นี่แล้ว"
+    },
+    "testOutcome": {
+        "sent": "ส่งการ์ดแล้ว",
+        "failed": "ส่งการ์ดไม่สำเร็จ",
+        "unknown": "ไม่ทราบว่าการ์ดถึงหรือไม่"
     },
     "generic": {
         "project": "โปรเจกต์หนึ่ง",
@@ -207,6 +214,9 @@
         "became": "เปลี่ยนเป็น",
         "on": "เปิด",
         "off": "ปิด",
+        "outcome": "ผลลัพธ์",
+        "mode": "โหมด",
+        "target": "ปลายทาง",
         "tag": "Tag",
         "none": "ไม่มี"
     },

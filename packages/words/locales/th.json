@@ -857,6 +857,10 @@
         "rule_test_running": {
             "title": "ทดสอบ Rule ถี่เกินไป",
             "detail": "มีการทดสอบ Rule อื่นทำงานอยู่ ส่งใหม่ในอีกไม่กี่วินาที"
+        },
+        "channel_tests": {
+            "title": "ส่งการ์ดทดสอบถี่เกินไป",
+            "detail": "ส่งการ์ดทดสอบได้ไม่เกิน {max} ครั้งต่อนาที รอหนึ่งนาทีแล้วส่งใหม่"
         }
     },
     "not_found": {
@@ -1322,6 +1326,10 @@
                 "title": "โปรเจกต์ถูก Archive",
                 "detail": "โปรเจกต์ {slug} ถูก Archive จึงไม่รับ Release ใหม่",
                 "hint": "กู้คืนโปรเจกต์ด้วย PATCH /api/v1/projects/{slug} และ '{'\"archived\": false'}' แล้ว{next, select, create {สร้าง Release อีกครั้ง} other {แจ้ง Release อีกครั้ง}}"
+            },
+            "channel_test": {
+                "title": "โปรเจกต์ถูก Archive",
+                "detail": "โปรเจกต์ {project} ถูก Archive จึงไม่ส่งอะไรไปที่ Channel ของโปรเจกต์ กู้คืนโปรเจกต์ก่อน"
             }
         },
         "slug_taken": {
@@ -5320,6 +5328,70 @@
                 "title": "Idempotency key ถูกใช้ไปแล้ว",
                 "detail": "ส่งคำขอเดิมซ้ำโดยไม่แก้อะไร หรือถ้าจะเริ่ม Run อื่น ให้ใช้ Idempotency-Key ใหม่"
             }
+        }
+    },
+    "channel_test": {
+        "address": {
+            "title": "Channel นี้ยังรับการ์ดไม่ได้",
+            "detail": "Channel {channel} เขียนที่อยู่ไว้เป็นปลายทาง จึงไม่ส่งอะไรไปที่ Channel นี้ เปลี่ยนเป็นชื่อ secret ที่เก็บที่อยู่ webhook หรือชื่อ space และที่อยู่นั้นถูกเขียนไว้ในการตั้งค่าแล้ว ให้เปลี่ยน webhook นั้นในแชตด้วย"
+        },
+        "no_channel": {
+            "title": "ไม่พบ Channel",
+            "detail": "ไม่มี Channel {channel} ในการตั้งค่าที่บันทึกไว้ของโปรเจกต์นี้ บันทึก Channel ก่อนแล้วส่งการ์ดทดสอบอีกครั้ง"
+        },
+        "unpublished": {
+            "title": "Publish Channel นี้ก่อน",
+            "detail": "โปรเจกต์นี้มี Environment ที่เป็น Protected และ Channel {channel} ยังส่งไม่ตรงกับที่ Publish ไว้ Publish ก่อนแล้วส่งการ์ดทดสอบ"
+        },
+        "running": {
+            "title": "กำลังส่งการ์ดทดสอบอยู่",
+            "detail": "กำลังส่งการ์ดทดสอบไปที่ Channel {channel} รอสักครู่แล้วดูในแชต"
+        },
+        "held": {
+            "title": "แชตขอให้ส่งช้าลง",
+            "detail": "จะยังไม่ส่งอะไรไปที่ Channel นี้อีก {seconds} วินาที ส่งการ์ดทดสอบหลังจากนั้น"
+        },
+        "no_connection": {
+            "title": "Channel นี้ยังรับการ์ดไม่ได้",
+            "detail": "Channel {channel} ยังไม่มี Connection เลือก Connection ให้ Channel ก่อน"
+        },
+        "connection_gone": {
+            "title": "Channel นี้ยังรับการ์ดไม่ได้",
+            "detail": "ไม่มี Connection ของ Channel {channel} แล้ว เลือก Connection อื่นให้ Channel"
+        },
+        "connection_off": {
+            "title": "Channel นี้ยังรับการ์ดไม่ได้",
+            "detail": "Connection ของ Channel {channel} ปิดใช้งานอยู่ เปิดใช้งาน หรือเลือก Connection อื่นให้ Channel"
+        },
+        "not_allowed": {
+            "title": "Channel นี้ยังรับการ์ดไม่ได้",
+            "detail": "โปรเจกต์นี้ใช้ Connection ของ Channel {channel} ไม่ได้ เลือก Connection อื่น หรือขอให้เจ้าของหรือผู้ดูแลองค์กรอนุญาตโปรเจกต์นี้"
+        },
+        "cannot_post": {
+            "title": "Channel นี้ยังรับการ์ดไม่ได้",
+            "detail": "Connection ของ Channel {channel} ส่งการ์ดไม่ได้ เลือก Connection ของแชตให้ Channel"
+        },
+        "other_platform": {
+            "title": "Channel นี้ยังรับการ์ดไม่ได้",
+            "detail": "Channel {channel} เป็น Channel แบบ {kind} แต่ Connection ส่งไปที่ {platform} เลือก Connection แบบ {kind} ให้ Channel"
+        },
+        "sent": {
+            "message": "ส่งการ์ดแล้ว ดูการ์ดในแชต"
+        },
+        "unknown": {
+            "message": "Grant ไม่ทราบว่าการ์ดถึงแชตหรือไม่",
+            "hint": "ดูในแชตก่อนส่งอีกครั้ง"
+        },
+        "timed_out": {
+            "message": "ติดต่อแชตไม่ทันเวลา จึงยังไม่ได้ส่งการ์ด",
+            "hint": "ลองอีกครั้ง ถ้ายังเกิดขึ้นอยู่ ให้ตรวจเครือข่ายระหว่าง Grant กับแชต"
+        },
+        "not_started": {
+            "message": "Grant เตรียมการ์ดไม่ทันเวลา จึงยังไม่ได้ส่ง",
+            "hint": "ลองอีกครั้ง ถ้ายังเกิดขึ้นอยู่ ให้ตรวจว่าฐานข้อมูลของ Grant ตอบอยู่หรือไม่"
+        },
+        "card_refused": {
+            "hint": "การ์ดทดสอบมีแค่ชื่อกับลิงก์ ตรวจปลายทางของ Channel ถ้าถูกต้องแล้ว ให้แจ้งปัญหานี้พร้อมเวลาที่ทดสอบ"
         }
     }
 }

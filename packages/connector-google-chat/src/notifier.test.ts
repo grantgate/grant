@@ -862,7 +862,7 @@ describe('webhook mode', () => {
                 notifier.render(readyCard(), { mode: 'webhook' })
             )
         ).rejects.toMatchObject({
-            message: expect.stringContaining('incoming webhook for spaces/WEBH'),
+            message: expect.stringContaining('incoming webhook for WEBHOOK_RELEASES'),
             options: { hint: expect.stringContaining('Webhooks') }
         })
     })
