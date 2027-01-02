@@ -5,7 +5,7 @@ import { pressed } from '../../server/src/link-routes.docs.ts'
 import { releaseActionsAnswer } from '../../server/src/release-action-routes.docs.ts'
 import { releaseDetail } from '../../server/src/release-reads.docs.ts'
 import { eventPage, oneRun, runFilters, runPage } from '../../server/src/run-read-routes.docs.ts'
-import { type Area, endpoint, has } from './area.ts'
+import { type Area, endpoint, has, refused } from './area.ts'
 import { release } from './builder.ts'
 import { AT, LATER, organization, project } from './data.ts'
 import { waiting } from './organization.ts'
@@ -108,6 +108,10 @@ export const operateArea: Area = {
                 actions: [state.refused ? { ...offer(order), blocked: refusal(order) } : offer(order)]
             }))
         })),
+        // Asked of this server only in the scene that refuses it; elsewhere the page answers itself.
+        endpoint('GET', 'events', { none: 'a stream has no answer to parse' }, () =>
+            refused(429, 'rate_limited')
+        ),
         endpoint('GET', 'runs', runPage, (state) => ({
             items: state.empty ? [] : [waiting],
             nextCursor: null
@@ -181,6 +185,13 @@ export const operateArea: Area = {
             expectsError: true
         },
         { name: 'runs', path: '/projects/shop/runs', ready: has('#7') },
+        // The frame says that the page is not told of changes.
+        {
+            name: 'runs not live',
+            path: '/projects/shop/runs',
+            state: { stream: 'refused' },
+            ready: '.top__following'
+        },
         { name: 'runs empty', path: '/projects/shop/runs', state: { empty: true }, ready: 'main .empty' },
         { name: 'run', path: '/projects/shop/runs/7', ready: has('The fix for the cart.') },
         // As the links of a card open it: the line a person lands on, and the form that goes with it.

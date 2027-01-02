@@ -9,7 +9,7 @@ Grant ให้ยืนยันด้วย passkey เมื่อจะ
 
 - เริ่ม อนุมัติ หรือปฏิเสธ Run ใน Environment ที่ Protected หรือที่ Environment หรือ Action สั่งให้ถาม
 - อนุมัติการเปลี่ยนที่อาจกระทบ Environment ที่ Protected
-- ตั้ง secret ของเส้นทาง Release รุ่นเก่า
+- ตั้ง Secret ของเส้นทาง Release รุ่นเก่า
 - ทำให้ใครเป็น Project admin เจ้าของ หรือผู้ดูแล
 
 การยืนยันใช้ได้ 5 นาที การเข้าสู่ระบบด้วย GitHub หรือ Google ไม่นับเป็นการยืนยัน

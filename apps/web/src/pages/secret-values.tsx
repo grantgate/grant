@@ -45,6 +45,7 @@ const WORDS = {
         own: 'secretRunProject',
         shared: 'secretRunConnection',
         unkept: 'secretRunNone',
+        off: 'secretOff',
         shut: 'secretNotAllowed',
         who: 'secretProtected',
         set: 'secretSet',
@@ -62,6 +63,7 @@ const WORDS = {
         own: 'hookRunProject',
         shared: 'hookRunConnection',
         unkept: 'hookRunNone',
+        off: 'hookOff',
         shut: 'hookNotAllowed',
         who: 'hookWho',
         set: 'hookSet',
@@ -133,16 +135,10 @@ export function ValueAt({
         view.places.find((each) => each.connectionId === connection.id && each.name === name)?.change ??
         (hook ? connection.change : 'allowed')
     const kept = value ? words.own : shared ? words.shared : words.unkept
-    // Where the project may not use the connection nothing is sent, and only deleting is left. Cards through
-    // one that is turned off go nowhere either.
-    const run = !connection.allowed
-        ? hook && !value
-            ? 'hookShut'
-            : words.shut
-        : hook && off
-          ? 'hookOff'
-          : kept
-    const fault = !connection.allowed || (hook && off) || kept === words.unkept
+    // Where the project may not use the connection nothing is sent, and only deleting is left. Nothing goes
+    // through one that is turned off either.
+    const run = !connection.allowed ? (hook && !value ? 'hookShut' : words.shut) : off ? words.off : kept
+    const fault = !connection.allowed || off || kept === words.unkept
     const offered = !archived && change !== undefined && change !== 'protected'
     // As the server takes names: a configuration may spell one that no value can be kept under.
     const taken = VAR_NAME.test(name)

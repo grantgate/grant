@@ -446,6 +446,20 @@ describe('where a run’s event is routed', () => {
         expect(channelsFor(routes({ when }))).toMatchObject({ failed: [] })
     })
 
+    // The map of deployments is keyed by environment, and stays a map whatever an environment is called.
+    it.each([
+        'has(event.release.deployments)',
+        'has(event.release.deployments.production)',
+        "has(event.release.deployments.production) || event.release.deployments.production.status == 'x'"
+    ])('knows %s of a release built again, with an environment whose id is constructor', (when) => {
+        const change: Change = (document) => {
+            document.environments.push({ id: 'constructor', name: 'Constructor' })
+            routes({ when })(document)
+        }
+
+        expect(channelsFor(change, rebuilt)).toMatchObject({ channels: [{ id: 'oncall' }], failed: [] })
+    })
+
     // 07 §4.8: an event carries no change list, so what it says of one is the same of every build.
     it.each([
         '!event.release.changesTruncated',

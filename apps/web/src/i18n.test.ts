@@ -4,7 +4,10 @@
 
 import { readdirSync, readFileSync } from 'node:fs'
 import { IntlMessageFormat } from 'intl-messageformat'
-import { describe, expect, it } from 'vitest'
+import { createElement, isValidElement, type ReactNode } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { Trans } from 'react-i18next'
+import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import { i18n } from './i18n.ts'
 
 const folder = (locale: 'en' | 'th') => new URL(`../locales/${locale}/`, import.meta.url)
@@ -58,6 +61,42 @@ const uses = (message: string) => {
 
     return [...found].sort()
 }
+
+describe('a sentence that holds elements', () => {
+    it('comes back with a key on each that has none, its words and other keys as they were', () => {
+        const values = { id: createElement('code', null, 'ship'), style: createElement('b', { key: 'own' }) }
+        const said = i18n.t('build:action.line.basicsHasId', values) as unknown as ReactNode[]
+
+        expect(said.map((each) => (isValidElement(each) ? [each.type, each.key] : each))).toEqual([
+            ['code', 'part-0'],
+            ', ',
+            ['b', 'own']
+        ])
+    })
+
+    // React says so on the console, and only once for a place: nothing before these cases may draw one.
+    it.each([
+        [
+            'two elements',
+            'action.line.basicsHasId',
+            { id: createElement('code', null, 'ship'), style: createElement('b', null, 'main') },
+            '<code>ship</code>, <b>main</b>'
+        ],
+        [
+            'one that is all it says',
+            'action.line.lock',
+            { lock: createElement('b', null, 'held') },
+            '<b>held</b>'
+        ]
+    ] as const)('is drawn with no warning of a missing key: %s', (_, i18nKey, values, drawn) => {
+        const errors = vi.spyOn(console, 'error')
+        onTestFinished(() => errors.mockRestore())
+        const said = createElement(Trans, { i18nKey, ns: 'build', values })
+
+        expect(renderToStaticMarkup(said)).toBe(drawn)
+        expect(errors).not.toHaveBeenCalled()
+    })
+})
 
 describe('the dashboard messages', () => {
     it('have the same namespaces in both languages', () => {

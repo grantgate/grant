@@ -260,6 +260,15 @@ describe('the form a release type gives', () => {
     })
 })
 
+describe('a field whose key every plain object has', () => {
+    it('is said to have nothing wrong with it until it has', async () => {
+        await open([{ ...webType, fields: [{ key: 'constructor', label: 'Maker', type: 'text' }] }])
+
+        expect(control('field-constructor').getAttribute('aria-invalid')).toBeNull()
+        expect(control('field-constructor').getAttribute('aria-describedby')).toBeNull()
+    })
+})
+
 describe('sending a release', () => {
     it('sends what was filled in, then shows the release and says it is created', async () => {
         vi.stubEnv('TZ', 'Asia/Bangkok')

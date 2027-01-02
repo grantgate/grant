@@ -5,7 +5,7 @@
 
 import i18n from 'i18next'
 import ICU from 'i18next-icu'
-import { useSyncExternalStore } from 'react'
+import { cloneElement, isValidElement, useSyncExternalStore } from 'react'
 import { initReactI18next } from 'react-i18next'
 import en from '../locales/en/index.ts'
 
@@ -27,8 +27,23 @@ export const localeLoader = {
     thai: (): Promise<{ default: Record<string, object> }> => import('../locales/th/index.ts')
 }
 
+/** An element given a key where it has none. Not Children.toArray: that keeps React's warning on it. */
+const withKey = (part: unknown, at: number) =>
+    isValidElement(part) && part.key === null ? cloneElement(part, { key: `part-${at}` }) : part
+
+/**
+ * With an element among its values, a sentence comes back as a list of its parts, or as that element where it
+ * is all the sentence says; `<Trans>` draws either in a list, which React wants keyed. Done here, for all.
+ */
+const keyed = {
+    type: 'postProcessor',
+    name: 'keyed',
+    process: (said: unknown) => (Array.isArray(said) ? said.map(withKey) : withKey(said, 0)) as string
+} as const
+
 void i18n
     .use(ICU)
+    .use(keyed)
     .use(initReactI18next)
     .init({
         resources: { en },
@@ -39,6 +54,7 @@ void i18n
         ns: Object.keys(en),
         initAsync: false,
         interpolation: { escapeValue: false },
+        postProcess: keyed.name,
         returnNull: false
     })
 

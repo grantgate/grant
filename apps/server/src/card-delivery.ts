@@ -368,11 +368,13 @@ export function cardDelivery(options: CardDeliveryOptions) {
 
         switch (reached.why) {
             case 'url': {
-                // A channel that posts as the Chat app, as one without a `mode` does, is told of a space.
-                const instead =
-                    channel.kind === 'google_chat' && !postsToWebhook(channel)
-                        ? 'the space’s name, such as spaces/AAAA. To post through the webhook instead, set “How it posts” to “Through an incoming webhook” and write the name of the secret that holds its URL'
-                        : 'where the channel posts, without a URL'
+                // A channel of Google Chat that posts as the app, as one without a `mode` does, is told of a
+                // space.
+                const instead = postsToWebhook(channel)
+                    ? 'the name of the secret that holds the webhook URL'
+                    : channel.kind === 'google_chat'
+                      ? 'the space’s name, such as spaces/AAAA. To post through the webhook instead, set “How it posts” to “Through an incoming webhook” and write the name of the secret that holds its URL'
+                      : 'where the channel posts, without a URL'
                 throw new PermanentJobError(
                     'channel_unsupported',
                     `Channel ${channel.id} has a URL written as its target, so nothing is sent to it. Replace it with ${instead}. The URL is written in the configuration, so replace that webhook in the chat too.`

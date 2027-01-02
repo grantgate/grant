@@ -635,7 +635,7 @@ describe('the webhook URL kept under the name a channel writes', () => {
         await click('แก้ไข Releases')
         await pick('ผ่าน incoming webhook')
         await settle()
-        await enter('NEW_HOOK', 'secret ที่เก็บที่อยู่ webhook')
+        await enter('NEW_HOOK', 'Secret ที่เก็บที่อยู่ webhook')
 
         expect(said()).toContain('ยังไม่มีที่อยู่ webhook เก็บไว้ด้วยชื่อนี้')
         expect(link()?.textContent).toBe('ตั้งที่อยู่ของ NEW_HOOK')

@@ -31,7 +31,7 @@
             },
             "secrets": {
                 "title": "ต้องมีสิทธิ์ secret.write",
-                "detail": "เฉพาะผู้ดูแลโปรเจกต์และ `builder` ของโปรเจกต์นี้ กับเจ้าของและผู้ดูแลองค์กร ที่ดูและเปลี่ยน Secret ของโปรเจกต์ได้"
+                "detail": "เฉพาะผู้ดูแลโปรเจกต์และผู้สร้างของโปรเจกต์นี้ กับเจ้าของและผู้ดูแลองค์กร ที่ดูและเปลี่ยน Secret ของโปรเจกต์ได้"
             },
             "secret_protected": {
                 "title": "ต้องเป็นผู้ดูแลโปรเจกต์",
@@ -2138,7 +2138,7 @@
                 "message": "App ถูกพักไว้บน {names} จึงรัน workflow ที่นั่นไม่ได้จนกว่าจะเลิกพัก"
             },
             "no_webhook_secret": {
-                "message": "ยังไม่ได้ตั้ง webhook secret และยังไม่ต้องใช้ Grant ไม่ได้รับ webhook จาก GitHub แต่ถาม GitHub เองว่า Run อยู่สถานะไหน"
+                "message": "ยังไม่ได้ตั้ง Webhook secret และยังไม่ต้องใช้ Grant ไม่ได้รับ webhook จาก GitHub แต่ถาม GitHub เองว่า Run อยู่สถานะไหน"
             },
             "approve_more": {
                 "message": "เจ้าของต้องอนุมัติสิทธิ์ใหม่ของ App บน {names} และอีก {more, plural, other {#}} บัญชี จากคำขอที่ GitHub ส่งให้ ระหว่างนี้ที่นั่นยังไม่ได้ให้ {permissions} และรัน workflow ไม่ได้"
@@ -2203,7 +2203,7 @@
         },
         "header": {
             "message": "ส่งคำขอไม่ได้ เพราะ header มีชื่อหรือค่าที่ HTTP ไม่รับ",
-            "hint": "ตรวจว่า secret ของ Connection ไม่มีการขึ้นบรรทัดหรืออักขระควบคุม"
+            "hint": "ตรวจว่า Secret ของ Connection ไม่มีการขึ้นบรรทัดหรืออักขระควบคุม"
         },
         "limit": {
             "message": "SafeFetch {name} ต้องเป็นจำนวนเต็มไม่น้อยกว่า {min}"
@@ -2307,7 +2307,7 @@
             "hint": "เปลี่ยน mapping ของ Action เป็น body แบบ JSON"
         },
         "not_json": {
-            "message": "body มีค่าที่ไม่ใช่ JSON ธรรมดา secret ใส่ได้เฉพาะใน header และ auth",
+            "message": "body มีค่าที่ไม่ใช่ JSON ธรรมดา Secret ใส่ได้เฉพาะใน header และ auth",
             "hint": "map เฉพาะข้อความ ตัวเลข boolean เวลา list และ map ใน mapping ของ Action"
         },
         "get_body": {
@@ -2337,24 +2337,24 @@
             "hint": "ใช้ path แบบ /deploys ที่ไม่มี segment . หรือ .. และตรวจค่าที่ template ใส่เข้ามา"
         },
         "secret_empty": {
-            "message": "secret {secret} ว่างเปล่าหรือมีการขึ้นบรรทัดหรืออักขระควบคุม",
+            "message": "Secret {secret} ว่างเปล่าหรือมีการขึ้นบรรทัดหรืออักขระควบคุม",
             "hint": "ตั้ง {secret} ใหม่ที่เก็บค่าไว้ คือหน้า Secrets ของโปรเจกต์ หรือหน้า Connection"
         },
         "header_unsendable": {
             "message": "ส่ง header {name} ไม่ได้ เพราะยาวเกิน 8 KB หรือมีการขึ้นบรรทัด อักขระควบคุม หรืออักขระนอก Latin-1",
-            "hint": "ตรวจการตั้งค่าและ secret ที่ใช้ประกอบ header"
+            "hint": "ตรวจการตั้งค่าและ Secret ที่ใช้ประกอบ header"
         },
         "header_unsendable_at": {
             "message": "ส่ง header ลำดับ {place} ของ headers (ชื่อยาว {length} อักขระ) ไม่ได้ เพราะยาวเกิน 8 KB หรือมีการขึ้นบรรทัด อักขระควบคุม หรืออักขระนอก Latin-1",
-            "hint": "ตรวจการตั้งค่าและ secret ที่ใช้ประกอบ header"
+            "hint": "ตรวจการตั้งค่าและ Secret ที่ใช้ประกอบ header"
         },
         "header_unsendable_auth": {
             "message": "ส่ง header ที่ auth.name ระบุ ไม่ได้ เพราะยาวเกิน 8 KB หรือมีการขึ้นบรรทัด อักขระควบคุม หรืออักขระนอก Latin-1",
-            "hint": "ตรวจการตั้งค่าและ secret ที่ใช้ประกอบ header"
+            "hint": "ตรวจการตั้งค่าและ Secret ที่ใช้ประกอบ header"
         },
         "basic_colon": {
             "message": "ชื่อผู้ใช้ของ basic auth มีเครื่องหมาย : หรือการขึ้นบรรทัด ซึ่ง HTTP ไม่อนุญาต",
-            "hint": "ใช้ชื่อผู้ใช้ที่ไม่มีสิ่งเหล่านี้ ในการตั้งค่าของ Action หรือใน secret ที่เป็นต้นทาง"
+            "hint": "ใช้ชื่อผู้ใช้ที่ไม่มีสิ่งเหล่านี้ ในการตั้งค่าของ Action หรือใน Secret ที่เป็นต้นทาง"
         },
         "no_grant_context": {
             "message": "Action นี้ส่ง grant_context แต่ Run ไม่มี",
@@ -2374,7 +2374,7 @@
             "message": "{host} ตอบมาเกิน 1 MB Grant จึงบอกไม่ได้ว่าปลายทางรับคำขอแล้วหรือยัง"
         },
         "hint_auth": {
-            "hint": "ตรวจการตั้งค่า auth ของ Action แล้วตั้ง secret ที่ใช้ใหม่"
+            "hint": "ตรวจการตั้งค่า auth ของ Action แล้วตั้ง Secret ที่ใช้ใหม่"
         },
         "hint_permission": {
             "hint": "ตรวจว่าข้อมูลรับรองนี้มีสิทธิ์ทำอะไรได้ที่ปลายทาง"

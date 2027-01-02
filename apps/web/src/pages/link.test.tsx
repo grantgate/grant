@@ -1208,27 +1208,31 @@ describe('the fields an action asks for', () => {
         expect(container.textContent).toContain('/inputs/gone Remove this input.')
     })
 
-    it('sends a configured moment as configured while it is left alone', async () => {
-        const configured = '2026-12-31T09:30:15.250+07:00'
-        const local = new Date(configured)
-        const two = (n: number) => String(n).padStart(2, '0')
+    // A key may be the name of something every plain object has.
+    it.each(['at', 'constructor'])(
+        'sends a configured moment of the input %s as configured while it is left alone',
+        async (key) => {
+            const configured = '2026-12-31T09:30:15.250+07:00'
+            const local = new Date(configured)
+            const two = (n: number) => String(n).padStart(2, '0')
 
-        asking([field('at', 'datetime', { default: configured })])
-        server.runs = [problem(422, 'validation.failed', 'Enter a reason.'), created]
-        await render()
+            asking([field(key, 'datetime', { default: configured })])
+            server.runs = [problem(422, 'validation.failed', 'Enter a reason.'), created]
+            await render()
 
-        expect((container.querySelector('input[name="at"]') as HTMLInputElement).value).toBe(
-            `${local.getFullYear()}-${two(local.getMonth() + 1)}-${two(local.getDate())}T${two(local.getHours())}:${two(local.getMinutes())}:15`
-        )
-        await press('Run Ship')
-        expect(sent()).toEqual({ at: configured })
+            expect((container.querySelector(`input[name="${key}"]`) as HTMLInputElement).value).toBe(
+                `${local.getFullYear()}-${two(local.getMonth() + 1)}-${two(local.getDate())}T${two(local.getHours())}:${two(local.getMinutes())}:15`
+            )
+            await press('Run Ship')
+            expect(sent()).toEqual({ [key]: configured })
 
-        await type('input[name="at"]', '2027-01-02T08:00')
-        await press('Run Ship')
-        expect((posts()[1]?.body as { inputs?: unknown } | undefined)?.inputs).toEqual({
-            at: new Date('2027-01-02T08:00').toISOString()
-        })
-    })
+            await type(`input[name="${key}"]`, '2027-01-02T08:00')
+            await press('Run Ship')
+            expect((posts()[1]?.body as { inputs?: unknown } | undefined)?.inputs).toEqual({
+                [key]: new Date('2027-01-02T08:00').toISOString()
+            })
+        }
+    )
 
     // The server refuses these even empty, so pressing Run could never start anything.
     it.each([

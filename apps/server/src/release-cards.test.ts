@@ -530,9 +530,7 @@ describe('release cards', () => {
             expect(row.lastError?.message).toContain(
                 'releases: Channel releases has a URL written as its target, so nothing is sent to it.'
             )
-            // A webhook channel is told only that the target holds no URL.
-            if (mode === 'webhook') expect(row.lastError?.message).not.toContain('space')
-            else expectAdviceTaken(row.lastError?.message, mode)
+            expectAdviceTaken(row.lastError?.message, mode)
             expect(asked).toEqual([])
             expect(JSON.stringify([row, entries])).not.toMatch(/k-31|t-31/)
         }
@@ -558,17 +556,22 @@ describe('release cards', () => {
         expect(JSON.stringify([row, entries])).not.toContain('t-31')
     })
 
-    it('tells a channel of another chat with a URL of no space', async () => {
+    it.each([
+        ['slack', undefined, 'where the channel posts, without a URL.'],
+        ['slack', 'webhook', 'the name of the secret that holds the webhook URL.'],
+        ['webhook', undefined, 'the name of the secret that holds the webhook URL.']
+    ])('tells a %s channel (mode %s) with a URL of no space', async (kind, mode, instead) => {
         await publish((document) => {
             Object.assign(document.channels[0], {
-                kind: 'slack',
+                kind,
+                ...(mode && { mode }),
                 target: 'https://hooks.example.test/T0/k-31'
             })
         })
 
         const { row } = await runLogged(await announce())
 
-        expect(row.lastError?.message).toContain('Replace it with where the channel posts, without a URL.')
+        expect(row.lastError?.message).toContain(`Replace it with ${instead}`)
         expect(row.lastError?.message).not.toContain('space')
     })
 
