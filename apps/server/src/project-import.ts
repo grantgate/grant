@@ -17,7 +17,8 @@ import {
     parseConfig,
     type ReadExport,
     readExport,
-    slug
+    slug,
+    targetIssues
 } from '@grantgate/config-model'
 import { type Clock, checkConfig, type IdGenerator, importRisks } from '@grantgate/core'
 import { type ConfigStore, isSlugClash } from '@grantgate/db'
@@ -348,6 +349,10 @@ export function importRoutes(options: ImportRouteOptions) {
         // document itself is read again, as publishing will read it, whatever the rest of the envelope is.
         const rooted = { document }
         const broken = [
+            // A value chosen for a target is newly written: a URL or a wrong shape, in either mode.
+            ...targetIssues(document, { refuse: true }).map((issue) =>
+                configIssue(rooted, issue.code, ['document', ...issue.pointer], issue)
+            ),
             ...parseConfig(document)
                 .issues.filter((issue) => issue.severity === 'error')
                 .map((issue) =>

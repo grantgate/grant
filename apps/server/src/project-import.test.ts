@@ -560,6 +560,87 @@ describe('importing a project over HTTP', () => {
         })
     })
 
+    const URL_ = 'https://chat.googleapis.com/v1/spaces/A/messages?key=k-31&token=t-31'
+    /** The export with one channel, its connection left to choose. */
+    const posting = (target: string, mode?: 'webhook') =>
+        exported((changed) => {
+            changed.placeholders.CHAT = { type: 'connection', capability: 'notifier' }
+            changed.document.channels = [
+                { id: 'chat', kind: 'google_chat', connection: '${CHAT}', target, ...(mode && { mode }) }
+            ]
+        })
+
+    it.each([
+        ['a URL', URL_, undefined, 'CFG-611.url'],
+        ['a URL to a webhook channel', URL_, 'webhook', 'CFG-611.url'],
+        ['a token alone', 'AbC-t-31', 'webhook', 'CFG-611.secret'],
+        ['a token alone as a space', 'AbC-t-31', undefined, 'CFG-611.space']
+    ] as const)(
+        'refuses %s written as a channel’s target, checking and importing',
+        async (_, target, mode, id) => {
+            const owner = person('owner')
+            const envelope = posting(target, mode)
+
+            const checked = await json(await post('/import/check', owner.headers, { envelope }))
+            const refused = await post('/import', owner.headers, importing({ envelope }))
+
+            const errors = [{ code: 'CFG-611', path: 'document.channels[chat].target', words: { id } }]
+            expect(checked.errors).toMatchObject(errors)
+            expect(refused.status).toBe(422)
+            const body = await json(refused)
+            expect(body).toMatchObject({ code: 'import.invalid', errors })
+            expect(JSON.stringify([checked, body])).not.toMatch(/k-31|t-31/)
+            expect(created).toEqual([])
+        }
+    )
+
+    it.each([
+        ['a space written with a blank', posting('spaces/AAAA '), {}],
+        ['a secret’s name written with a blank', posting(' RELEASE_HOOK_URL', 'webhook'), {}],
+        ['a space bound with a blank', posting('${SPACE}'), { SPACE: ' spaces/AAAA ' }]
+    ])('takes %s, checking and importing alike', async (_, envelope, values) => {
+        const owner = person('owner')
+        if ('SPACE' in values) envelope.placeholders.SPACE = { type: 'value' }
+        const bindings = { REPO: 'acme/shop', RUNNERS: ['a@acme.test'], ...values }
+
+        const checked = await json(await post('/import/check', owner.headers, { envelope }))
+        const made = await post('/import', owner.headers, importing({ envelope, bindings }))
+
+        expect(checked.errors).toEqual([])
+        expect(made.status).toBe(201)
+    })
+
+    it.each([
+        ['a URL', URL_],
+        ['an encoded URL', encodeURIComponent(URL_)],
+        ['a token alone', 'AbC-t-31']
+    ])('refuses %s given for the placeholder of an app channel’s space', async (_, value) => {
+        const envelope = posting('${SPACE}')
+        envelope.placeholders.SPACE = { type: 'value' }
+        const bindings = { REPO: 'acme/shop', RUNNERS: ['a@acme.test'], SPACE: value }
+
+        const refused = await post('/import', person('owner').headers, importing({ envelope, bindings }))
+
+        expect(refused.status).toBe(422)
+        const body = await json(refused)
+        expect(body).toMatchObject({
+            code: 'import.invalid',
+            errors: [{ code: 'CFG-611', path: 'document.channels[chat].target' }]
+        })
+        expect(JSON.stringify(body)).not.toMatch(/k-31|t-31/)
+        expect(created).toEqual([])
+    })
+
+    it('shows nothing of a URL that the file itself gives as the default of a space', async () => {
+        const envelope = posting('${SPACE}')
+        envelope.placeholders.SPACE = { type: 'value', default: URL_, example: URL_ }
+
+        const checked = await json(await post('/import/check', person('owner').headers, { envelope }))
+
+        expect(checked.errors).toMatchObject([{ code: 'CFG-611', path: 'placeholders.SPACE' }])
+        expect(JSON.stringify(checked)).not.toMatch(/k-31|t-31/)
+    })
+
     it('refuses a value for a connection placeholder', async () => {
         const owner = person('owner')
         const refused = await post(
