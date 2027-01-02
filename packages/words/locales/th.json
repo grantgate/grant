@@ -3923,7 +3923,7 @@
     },
     "CFG-611": {
         "url": {
-            "message": "ปลายทางมี URL เขียนไว้ ซึ่งอาจใช้โพสต์เข้าแชตได้เลย ให้เขียนชื่อ Secret ที่เก็บที่อยู่ webhook หรือชื่อ space แทน ถ้า URL นั้นเคยถูกบันทึกหรือส่งต่อแล้ว ให้เปลี่ยน webhook นั้นในแชตด้วย"
+            "message": "ปลายทางมี URL เขียนไว้ ซึ่งอาจใช้โพสต์เข้าแชตได้เลย ให้เขียนชื่อ space เช่น spaces/AAAA แทน หรือถ้าจะโพสต์ผ่าน webhook ให้ตั้ง “วิธีโพสต์” เป็น “ผ่าน incoming webhook” แล้วเขียนชื่อ Secret ที่เก็บที่อยู่ webhook ถ้า URL นั้นเคยถูกบันทึกหรือส่งต่อแล้ว ให้เปลี่ยน webhook นั้นในแชตด้วย"
         },
         "secret": {
             "message": "ปลายทางของ Channel แบบ webhook คือชื่อ Secret เช่น RELEASE_HOOK_URL ให้เขียนชื่อไว้ที่นี่ แล้วเก็บที่อยู่ webhook ไว้ใต้ชื่อนั้นในหน้า Secrets ของโปรเจกต์หรือหน้า Connection"
@@ -5322,7 +5322,10 @@
                 "message": "ปลายทางของ Channel แบบ webhook ไม่ใช่ชื่อ Secret ให้เขียนชื่อ Secret ที่เก็บที่อยู่ webhook เช่น RELEASE_HOOK_URL"
             },
             "url_target": {
-                "message": "มี Channel ที่เขียน URL ไว้เป็นปลายทาง จึงไม่ได้รับการ์ด เปลี่ยนเป็นชื่อ Secret ที่เก็บที่อยู่ webhook หรือชื่อ space และ URL นั้นถูกเขียนไว้ในการตั้งค่าแล้ว ให้เปลี่ยน webhook นั้นในแชตด้วย"
+                "message": "มี Channel ที่เขียน URL ไว้เป็นปลายทาง จึงไม่ได้รับการ์ด ให้เปลี่ยนเป็นชื่อ space เช่น spaces/AAAA หรือถ้าจะโพสต์ผ่าน webhook ให้ตั้ง “วิธีโพสต์” เป็น “ผ่าน incoming webhook” แล้วเขียนชื่อ Secret ที่เก็บที่อยู่ webhook และ URL นั้นถูกเขียนไว้ในการตั้งค่าแล้ว ให้เปลี่ยน webhook นั้นในแชตด้วย"
+            },
+            "url_webhook_target": {
+                "message": "มี Channel แบบ webhook ที่เขียน URL ไว้เป็นปลายทาง จึงไม่ได้รับการ์ด เปลี่ยนเป็นชื่อ Secret ที่เก็บที่อยู่ webhook และ URL นั้นถูกเขียนไว้ในการตั้งค่าแล้ว ให้เปลี่ยน webhook นั้นในแชตด้วย"
             },
             "membership_unknown": {
                 "message": "ตรวจว่าเป็นสมาชิกของ {space} ไม่ได้จนกว่า service account จะเข้าสู่ระบบได้"
@@ -5387,7 +5390,7 @@
         },
         "url": {
             "title": "Channel นี้ยังรับการ์ดไม่ได้",
-            "detail": "Channel {channel} เขียน URL ไว้เป็นปลายทาง จึงไม่ส่งอะไรไปที่ Channel นี้ เปลี่ยนเป็นชื่อ Secret ที่เก็บที่อยู่ webhook หรือชื่อ space และ URL นั้นถูกเขียนไว้ในการตั้งค่าแล้ว ให้เปลี่ยน webhook นั้นในแชตด้วย"
+            "detail": "Channel {channel} เขียน URL ไว้เป็นปลายทาง จึงไม่ส่งอะไรไปที่ Channel นี้ ให้เปลี่ยนเป็นชื่อ space เช่น spaces/AAAA หรือถ้าจะโพสต์ผ่าน webhook ให้ตั้ง “วิธีโพสต์” เป็น “ผ่าน incoming webhook” แล้วเขียนชื่อ Secret ที่เก็บที่อยู่ webhook และ URL นั้นถูกเขียนไว้ในการตั้งค่าแล้ว ให้เปลี่ยน webhook นั้นในแชตด้วย"
         },
         "no_channel": {
             "title": "ไม่พบ Channel",

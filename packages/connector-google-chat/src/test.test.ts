@@ -234,16 +234,14 @@ describe('the channels that send through the connection', () => {
             )
         )
 
-        const told = (id: string, channels: string) => ({
+        const told = (id: string, starts: string, channels: string) => ({
             id,
             status: 'fail',
-            message: expect.stringMatching(
-                new RegExp(`^A URL is written as the target of a channel.*Used by ${channels}\\.$`)
-            )
+            message: expect.stringMatching(new RegExp(`^${starts}.*Used by ${channels}\\.$`))
         })
         expect(await channelChecks(checks)).toEqual([
-            told('space:(url)', 'web/releases, api/releases'),
-            told('webhook:(url)', 'web/ops')
+            told('space:(url)', 'A URL is written as the target of a channel', 'web/releases, api/releases'),
+            told('webhook:(url)', 'A URL is written as the target of a webhook channel', 'web/ops')
         ])
         expect(JSON.stringify(checks)).not.toMatch(/k-3|t-31/)
         expect(context.http.recorder.requests.map(({ url }) => url).join()).not.toMatch(/k-3|t-31/)

@@ -572,7 +572,7 @@ describe('importing a project over HTTP', () => {
 
     it.each([
         ['a URL', URL_, undefined, 'CFG-611.url'],
-        ['a URL to a webhook channel', URL_, 'webhook', 'CFG-611.url'],
+        ['a URL to a webhook channel', URL_, 'webhook', 'CFG-611.url_webhook'],
         ['a token alone', 'AbC-t-31', 'webhook', 'CFG-611.secret'],
         ['a token alone as a space', 'AbC-t-31', undefined, 'CFG-611.space']
     ] as const)(

@@ -190,6 +190,9 @@ describe('a test card', () => {
         expect([answer.outcome, answer.message]).toEqual(['failed', 'Refused.'])
         expect(answer.hint).toContain('report this with the time of the test')
         expect(answer.hint).not.toContain('Designer')
+        expect(logged.join()).toContain('Refused.')
+        expect(logged.join()).toContain('report this with the time of the test')
+        expect(logged.join()).not.toContain('Designer')
     })
 
     // The real connector over SafeFetch itself, which follows a redirect unless the connector says not to.

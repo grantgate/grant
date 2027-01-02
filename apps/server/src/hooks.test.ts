@@ -582,6 +582,33 @@ describe('the language of the channel a card is in', () => {
         expect((await told(button({ releaseId: ids.next() }))).text).toBe(NOT_HERE)
     })
 
+    it('does not note the language of a project that may no longer use the connection', async () => {
+        await channelled('th')
+        await store.updateConnection(
+            { orgId },
+            {
+                id: connectionId,
+                expectedRowVersion: 1,
+                projectIds: [ids.next()],
+                by: ids.next(),
+                now: clock.now()
+            }
+        )
+        let away = false
+        const listProjectsByChannel: HookOptions['store']['listProjectsByChannel'] = (...asked) =>
+            away ? elsewhere() : store.listProjectsByChannel(...asked)
+        app = build({ store: { ...store, listProjectsByChannel } })
+        // The second press is answered from what the first one read of the space, which nothing reads again.
+        await told()
+        await told()
+
+        clock.advance(61_000)
+        away = true
+
+        // The last that is known of the space, which is what was read of it.
+        expect((await told()).text).toMatch(/^[A-Z]/)
+    })
+
     it('does not count a channel of the pressed card’s project that nothing routes to', async () => {
         const chat = { kind: 'google_chat', connection: connectionId, target: 'spaces/AAAA' }
         await publishConfig(fixture(), revisionId, [ship], {

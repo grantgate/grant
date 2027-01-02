@@ -4744,7 +4744,7 @@ describe('projects and their configuration over HTTP', () => {
             expect(response.status).toBe(422)
             const refusal = (await response.json()) as Refusal
             expect(refusal.errors.map(({ words }) => words.id)).toEqual([
-                'CFG-611.url',
+                'CFG-611.url_webhook',
                 'CFG-611.secret',
                 'CFG-611.space',
                 'CFG-611.url'

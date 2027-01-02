@@ -196,7 +196,7 @@ describe('the targets of a draft written by hand', () => {
 
     it.each([
         ['a Google Chat app', { kind: 'google_chat' }, 'CFG-611.url'],
-        ['a Google Chat webhook', { kind: 'google_chat', mode: 'webhook' }, 'CFG-611.url'],
+        ['a Google Chat webhook', { kind: 'google_chat', mode: 'webhook' }, 'CFG-611.url_webhook'],
         ['a webhook channel', { kind: 'webhook' }, 'CFG-611.url_webhook'],
         ['a Slack channel by webhook', { kind: 'slack', mode: 'webhook' }, 'CFG-611.url_webhook'],
         ['a Slack channel', { kind: 'slack' }, 'CFG-611.url_other'],

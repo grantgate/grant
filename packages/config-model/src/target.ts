@@ -51,7 +51,7 @@ const refusals = {
     url: () =>
         said('CFG-611.url', {
             message:
-                'The target holds a URL, which may be all it takes to post to the chat. Write the name of the secret that holds the webhook URL, or the space, in its place. Where the URL was saved or shared, replace that webhook in the chat.'
+                'The target holds a URL, which may be all it takes to post to the chat. Write the space’s name, such as spaces/AAAA, in its place. To post through the webhook instead, set “How it posts” to “Through an incoming webhook” and write the name of the secret that holds its URL. Where the URL was saved or shared, replace that webhook in the chat.'
         }),
     secret: () =>
         said('CFG-611.secret', {
@@ -73,16 +73,20 @@ function wayOf(channel: unknown) {
     return { kind: typeof kind === 'string' ? kind : '', mode: typeof mode === 'string' ? mode : '' }
 }
 
-/** What to write in place of a URL fits the channel: only one of Google Chat is told of a space. */
+/**
+ * What to write in place of a URL fits the channel. One of Google Chat that posts as the app, as one without a
+ * `mode` does, is told of a space, and how to post through a webhook instead.
+ */
 function urlRefusal(channel: unknown) {
     const way = wayOf(channel)
-    if (way.kind === 'google_chat') return refusals.url()
     if (postsToWebhook(way)) {
         return said('CFG-611.url_webhook', {
             message:
                 'The target holds a URL, which may be all it takes to post to the chat. Write the name of the secret that holds the webhook URL in its place. Where the URL was saved or shared, replace that webhook in the chat.'
         })
     }
+
+    if (way.kind === 'google_chat') return refusals.url()
 
     return said('CFG-611.url_other', {
         message:

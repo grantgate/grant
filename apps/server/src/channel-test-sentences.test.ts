@@ -25,16 +25,27 @@ describe('why a channel cannot get a test card', () => {
         expect(untold(text)).toEqual([])
     })
 
-    it.each(['slack', 'teams', 'discord', 'email', 'webhook'] as const)(
-        'tells a %s channel with a URL of no space',
-        (kind) => {
-            const text = unreachable({ ...channel, kind }, { ok: false, why: 'url' })
+    it.each([
+        { kind: 'slack' },
+        { kind: 'teams' },
+        { kind: 'discord' },
+        { kind: 'email' },
+        { kind: 'webhook' },
+        { kind: 'google_chat', mode: 'webhook' }
+    ] as const)('tells a $kind channel with a URL of no space ($mode)', (way) => {
+        const text = unreachable({ ...channel, ...way }, { ok: false, why: 'url' })
 
-            expect(text.words.id).toBe('channel_test.url_other')
-            expect(text.detail).not.toContain('space')
-            expect(untold(text)).toEqual([])
-        }
-    )
+        expect(text.words.id).toBe('channel_test.url_other')
+        expect(text.detail).not.toContain('space')
+        expect(untold(text)).toEqual([])
+    })
+
+    it('tells a channel that posts as the Chat app with a URL of the space too', () => {
+        const text = unreachable({ ...channel, mode: 'app' }, { ok: false, why: 'url' })
+
+        expect(text.words.id).toBe('channel_test.url')
+        expect(text.detail).toContain('spaces/AAAA')
+    })
 
     it('quotes no URL written as the target', () => {
         const url = 'https://chat.googleapis.com/v1/spaces/A/messages?key=k-31&token=t-31'

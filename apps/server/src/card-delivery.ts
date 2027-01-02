@@ -11,7 +11,13 @@
 // meanwhile, and waits longer for each limit in a row that names no time.
 
 import { createHash } from 'node:crypto'
-import { type Channel, connectionRefusal, type TargetFault, targetFault } from '@grantgate/config-model'
+import {
+    type Channel,
+    connectionRefusal,
+    postsToWebhook,
+    type TargetFault,
+    targetFault
+} from '@grantgate/config-model'
 import {
     ConnectorError,
     type MessageRef,
@@ -362,10 +368,10 @@ export function cardDelivery(options: CardDeliveryOptions) {
 
         switch (reached.why) {
             case 'url': {
-                // Only a channel of Google Chat is told of a space.
+                // A channel that posts as the Chat app, as one without a `mode` does, is told of a space.
                 const instead =
-                    channel.kind === 'google_chat'
-                        ? 'the name of the secret that holds the webhook URL, or with the space'
+                    channel.kind === 'google_chat' && !postsToWebhook(channel)
+                        ? 'the space’s name, such as spaces/AAAA. To post through the webhook instead, set “How it posts” to “Through an incoming webhook” and write the name of the secret that holds its URL'
                         : 'where the channel posts, without a URL'
                 throw new PermanentJobError(
                     'channel_unsupported',
