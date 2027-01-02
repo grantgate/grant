@@ -522,25 +522,25 @@ describe('what refuses a test before anything is sent', () => {
         await refused('releases', 409, 'channel.unavailable', `channel_test.${why}`)
     })
 
-    it.each(['app', 'webhook'])(
-        'is a %s channel with an address as its target, which is quoted nowhere',
-        async (mode) => {
-            await draft({ channels: [room('releases', { mode, target: chat.webhookUrl('spaces/SHARED') })] })
-            let requests = 0
-            reach = () => {
-                requests += 1
-                throw new Error('nothing is asked of the chat')
-            }
-
-            const { http, body } = await test()
-
-            expect([http, body.code, untold(body)]).toEqual([409, 'channel.unavailable', []])
-            expect(body.words).toMatchObject({ id: 'channel_test.url' })
-            expect([requests, events]).toEqual([0, []])
-            const told = JSON.stringify(body) + logged.join()
-            for (const secret of secretsOfHook()) expect(told).not.toContain(secret)
+    it.each([
+        ['app', 'channel_test.url'],
+        ['webhook', 'channel_test.url_other']
+    ])('is a %s channel with an address as its target, which is quoted nowhere', async (mode, sentence) => {
+        await draft({ channels: [room('releases', { mode, target: chat.webhookUrl('spaces/SHARED') })] })
+        let requests = 0
+        reach = () => {
+            requests += 1
+            throw new Error('nothing is asked of the chat')
         }
-    )
+
+        const { http, body } = await test()
+
+        expect([http, body.code, untold(body)]).toEqual([409, 'channel.unavailable', []])
+        expect(body.words).toMatchObject({ id: sentence })
+        expect([requests, events]).toEqual([0, []])
+        const told = JSON.stringify(body) + logged.join()
+        for (const secret of secretsOfHook()) expect(told).not.toContain(secret)
+    })
 
     it.each([
         ['app', 'HOOK_t31', 'space'],

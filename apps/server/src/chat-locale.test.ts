@@ -217,6 +217,74 @@ describe('the language of a space', () => {
         expect(await spaces.of(CONNECTION, SPACE, signal())).toBe('en')
     })
 
+    it('stays as old as its read was, whatever card is seen since', async () => {
+        const clock = createTestClock(NOW)
+        const spaces = spaceLocales(stored({ web: posting('th') }).reads, clock)
+        await spaces.of(CONNECTION, SPACE, signal())
+
+        clock.advance(59_999)
+        spaces.seen(CONNECTION, SPACE, 'en')
+        expect(spaces.kept(CONNECTION, SPACE)).toBe('th')
+        clock.advance(1)
+        expect(spaces.kept(CONNECTION, SPACE)).toBe('en')
+    })
+
+    it('is kept of a read that was under way when a card was seen there', async () => {
+        const { store, reads } = stored({ web: posting('th') })
+        const spaces = spaceLocales(reads, createTestClock(NOW))
+        const slow = later<ReturnType<typeof posting>>()
+        const started = later<void>()
+        store.getPublished.mockImplementationOnce(() => {
+            started.end()
+            return slow.promise
+        })
+        const asked = spaces.of(CONNECTION, SPACE, signal())
+        await started.promise
+
+        spaces.seen(CONNECTION, SPACE, 'en')
+        slow.end(posting('th'))
+
+        expect(await asked).toBe('th')
+        expect(spaces.kept(CONNECTION, SPACE)).toBe('th')
+    })
+
+    it('is not overwritten by an older read, whatever card is seen in between', async () => {
+        const { store, reads } = stored({ web: posting('th') })
+        const spaces = spaceLocales(reads, createTestClock(NOW))
+        const slow = later<ReturnType<typeof posting>>()
+        const started = later<void>()
+        store.getPublished.mockImplementationOnce(() => {
+            started.end()
+            return slow.promise
+        })
+        const given = new AbortController()
+        const first = spaces.of(CONNECTION, SPACE, given.signal)
+        await started.promise
+        given.abort()
+        await first
+        await spaces.of(CONNECTION, SPACE, signal())
+
+        spaces.seen(CONNECTION, SPACE, 'en')
+        slow.end(posting('en'))
+        await new Promise((resolve) => setImmediate(resolve))
+
+        expect(spaces.kept(CONNECTION, SPACE)).toBe('th')
+    })
+
+    it('lets go of the space seen longest ago, which a card pressed in it is not', async () => {
+        const { store, reads } = stored({})
+        const spaces = spaceLocales(reads, createTestClock(NOW))
+        for (let n = 0; n < 1000; n++) await spaces.of(CONNECTION, `spaces/${n}`, signal())
+
+        spaces.seen(CONNECTION, 'spaces/0', 'th')
+        await spaces.of(CONNECTION, 'spaces/1000', signal())
+
+        await spaces.of(CONNECTION, 'spaces/0', signal())
+        expect(store.listProjectsByChannel).toHaveBeenCalledTimes(1001)
+        await spaces.of(CONNECTION, 'spaces/1', signal())
+        expect(store.listProjectsByChannel).toHaveBeenCalledTimes(1002)
+    })
+
     it('is not waited for once the request’s time is up', async () => {
         const { store, reads } = stored({ web: posting('th') })
         const spaces = spaceLocales(reads, createTestClock(NOW))

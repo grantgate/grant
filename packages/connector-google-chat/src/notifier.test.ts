@@ -908,6 +908,29 @@ describe('a target that may not be written', () => {
         expect(ctx.http.recorder.requests).toEqual([])
     })
 
+    it.each([
+        ['app', true],
+        ['webhook', false]
+    ] as const)(
+        'tells a %s channel with a URL of a space only where it posts to one',
+        async (mode, space) => {
+            const { notifier } = await setup()
+            const address = 'https://chat.googleapis.com/v1/spaces/A?key=t-31'
+
+            const error = (await notifier
+                .post({ mode, address }, notifier.render(readyCard(), { mode }))
+                .catch((caught) => caught)) as ConnectorError
+            const checks = await notifier.health([{ mode, address }])
+
+            const advised = [error.options.hint, checks.at(-1)?.message]
+            for (const sentence of advised) {
+                expect(sentence).toContain('the name of the secret that holds')
+                expect(sentence?.includes('spaces/AAAA')).toBe(space)
+                expect(sentence?.includes('“Through an incoming webhook”')).toBe(space)
+            }
+        }
+    )
+
     it('fails the health of each such target without asking about it or repeating it', async () => {
         const { ctx, notifier } = await setup()
         const url = encodeURIComponent('https://chat.googleapis.com/v1/spaces/A/messages?key=k-31')

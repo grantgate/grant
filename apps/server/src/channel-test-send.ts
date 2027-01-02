@@ -144,7 +144,10 @@ export async function sendTestCard(
                     return noted(unknown(), error)
                 }
 
-                return noted(stop.aborted ? timedOut() : failed(forATest(error)), error)
+                // The log is not to advise what the answer may not either.
+                const advised = forATest(error)
+
+                return noted(stop.aborted ? timedOut() : failed(advised), advised)
             }
         }
 

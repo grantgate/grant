@@ -46,6 +46,7 @@ import {
     type ReleaseCardOptions,
     releaseCardHandler
 } from './release-cards.ts'
+import { expectAdviceTaken } from './target-advice.fixtures.ts'
 import { budget, COSTLY } from './work-budget.fixtures.ts'
 
 let now = new Date('2026-12-11T10:00:00Z')
@@ -511,12 +512,12 @@ describe('release cards', () => {
         ])
     })
 
-    it.each(['app', 'webhook'])(
+    it.each(['app', 'webhook', undefined] as const)(
         'sends nothing to a %s channel with an address as its target, and quotes it nowhere',
         async (mode) => {
             await publish((document) => {
                 const address = 'https://chat.googleapis.com/v1/spaces/AAA/messages?key=k-31&token=t-31'
-                Object.assign(document.channels[0], { mode, target: address })
+                Object.assign(document.channels[0], { ...(mode && { mode }), target: address })
             })
             const asked: string[] = []
 
@@ -529,6 +530,9 @@ describe('release cards', () => {
             expect(row.lastError?.message).toContain(
                 'releases: Channel releases has a URL written as its target, so nothing is sent to it.'
             )
+            // A webhook channel is told only that the target holds no URL.
+            if (mode === 'webhook') expect(row.lastError?.message).not.toContain('space')
+            else expectAdviceTaken(row.lastError?.message, mode)
             expect(asked).toEqual([])
             expect(JSON.stringify([row, entries])).not.toMatch(/k-31|t-31/)
         }

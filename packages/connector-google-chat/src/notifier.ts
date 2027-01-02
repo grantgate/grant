@@ -160,7 +160,9 @@ export function googleChatNotifier(
         if (holdsUrl(target.address)) {
             throw invalid(
                 'The channel has a URL written as its target, so nothing was sent.',
-                'Replace it with the name of the secret that holds the webhook URL, or with the space.'
+                target.mode === 'webhook'
+                    ? 'Replace it with the name of the secret that holds the webhook URL.'
+                    : 'Replace it with the space’s name, such as spaces/AAAA. To post through the webhook instead, set “How it posts” to “Through an incoming webhook” and write the name of the secret that holds its URL.'
             )
         }
         if (!takes(target)) {
@@ -374,10 +376,15 @@ export function googleChatNotifier(
                 })
                 if (holdsUrl(target.address)) {
                     return unfit(
-                        said('google_chat.check.url_target', {
-                            message:
-                                'A URL is written as the target of a channel, so it gets no cards. Replace it with the name of the secret that holds the webhook URL, or with the space. The URL is written in the configuration, so replace that webhook in the chat too.'
-                        })
+                        target.mode === 'webhook'
+                            ? said('google_chat.check.url_webhook_target', {
+                                  message:
+                                      'A URL is written as the target of a webhook channel, so it gets no cards. Replace it with the name of the secret that holds the webhook URL. The URL is written in the configuration, so replace that webhook in the chat too.'
+                              })
+                            : said('google_chat.check.url_target', {
+                                  message:
+                                      'A URL is written as the target of a channel, so it gets no cards. Replace it with the space’s name, such as spaces/AAAA. To post through the webhook instead, set “How it posts” to “Through an incoming webhook” and write the name of the secret that holds its URL. The URL is written in the configuration, so replace that webhook in the chat too.'
+                              })
                     )
                 }
                 if (!takes(target)) {

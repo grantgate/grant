@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // The sentences a test card is refused with before anything is sent.
 
-import type { Channel } from '@grantgate/config-model'
+import { type Channel, postsToWebhook } from '@grantgate/config-model'
 import { said } from '@grantgate/words'
 import type { Reached } from './card-delivery.ts'
 
@@ -49,19 +49,20 @@ export const held = (seconds: number) =>
 
 /** Why the channel cannot get any card as it is, in words for who configures it. */
 export function unreachable(
-    { id, kind }: Channel,
+    channel: Channel,
     reached: Exclude<Extract<Reached, { ok: false }>, { why: 'held' }>
 ) {
+    const { id, kind } = channel
     const title = 'This channel cannot get cards'
 
     switch (reached.why) {
         case 'url':
-            // Only a channel of Google Chat is told of a space.
-            return kind === 'google_chat'
+            // A channel that posts as the Chat app, as one without a `mode` does, is told of a space.
+            return kind === 'google_chat' && !postsToWebhook(channel)
                 ? said('channel_test.url', {
                       params: { channel: id },
                       title,
-                      detail: `Channel ${id} has a URL written as its target, so nothing is sent to it. Replace it with the name of the secret that holds the webhook URL, or with the space. The URL is written in the configuration, so replace that webhook in the chat too.`
+                      detail: `Channel ${id} has a URL written as its target, so nothing is sent to it. Replace it with the space’s name, such as spaces/AAAA. To post through the webhook instead, set “How it posts” to “Through an incoming webhook” and write the name of the secret that holds its URL. The URL is written in the configuration, so replace that webhook in the chat too.`
                   })
                 : said('channel_test.url_other', {
                       params: { channel: id },
