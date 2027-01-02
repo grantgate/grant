@@ -5271,6 +5271,9 @@
             "not_a_space": {
                 "message": "{space} ไม่ใช่ชื่อ space ของ Google Chat ใช้ชื่อแบบ spaces/AAAA"
             },
+            "address_target": {
+                "message": "มี Channel ที่เขียนที่อยู่ไว้เป็นปลายทาง จึงไม่ได้รับการ์ด เปลี่ยนเป็นชื่อ secret ที่เก็บที่อยู่ webhook หรือชื่อ space และที่อยู่นั้นถูกเขียนไว้ในการตั้งค่าแล้ว ให้เปลี่ยน webhook นั้นในแชตด้วย"
+            },
             "membership_unknown": {
                 "message": "ตรวจว่าเป็นสมาชิกของ {space} ไม่ได้จนกว่า service account จะเข้าสู่ระบบได้"
             },

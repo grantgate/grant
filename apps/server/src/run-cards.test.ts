@@ -13,7 +13,8 @@ import {
 import type { CardRecord, JobRow } from '@grantgate/db'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { watchedPace } from './channel-pace.fixtures.ts'
-import { DeferJob, PermanentJobError } from './jobs.ts'
+import { createJobRunner, DeferJob, PermanentJobError } from './jobs.ts'
+import { capturedLog } from './leak.fixtures.ts'
 import { releaseCardHandler } from './release-cards.ts'
 import { type RunCardOptions, runCardHandler } from './run-cards.ts'
 import {
@@ -1780,6 +1781,39 @@ describe('a run card job', () => {
             await expect(run(job(payload))).rejects.toMatchObject({ code: 'invalid_payload' })
         }
     })
+
+    it.each(['app', 'webhook'])(
+        'sends nothing to a %s channel with an address as its target, and quotes it nowhere',
+        async (mode) => {
+            const target = 'https://chat.googleapis.com/v1/spaces/AAA/messages?key=k-31&token=t-31'
+            await publish({
+                project: { defaultChannel: 'releases' },
+                channels: [{ id: 'releases', kind: 'google_chat', connection, target, mode }]
+            })
+            const runId = await waiting()
+            const captured = capturedLog()
+            const jobs = createJobRunner({
+                store,
+                handlers: { [RUN_CARD_JOB]: handler({ log: captured.log }) },
+                worker: 'w1',
+                concurrency: 1,
+                pollMs: 10,
+                clock,
+                log: captured.log,
+                random: () => 0
+            })
+            const id = ids.next()
+            await store.enqueue({ id, orgId, type: RUN_CARD_JOB, payload: { runId }, runAt: clock.now() })
+
+            await jobs.poll()
+            await jobs.idle()
+
+            const row = (await store.listJobs()).find((each) => each.id === id)
+            expect(row?.lastError?.message).toContain('Channel releases has an address written as its target')
+            expect(sent).toEqual([])
+            expect(JSON.stringify(row) + captured.text()).not.toMatch(/k-31|t-31/)
+        }
+    )
 
     it('fails for good when the published configuration cannot be read', async () => {
         const runId = await waiting()

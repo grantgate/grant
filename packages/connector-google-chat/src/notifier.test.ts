@@ -699,7 +699,10 @@ describe('post and update', () => {
                 { mode: 'app', address: 'spaces/AAAA' },
                 notifier.render(readyCard(), { mode: 'app' })
             )
-        ).rejects.toMatchObject({ code: 'unknown', options: { sentToProvider: 'yes', retryable: false } })
+        ).rejects.toMatchObject({
+            code: 'unknown',
+            options: { sentToProvider: 'yes', providerStatus: 200, retryable: false }
+        })
     })
 
     it('tells to check the server clock when Google refuses the sign-in’s time', async () => {
@@ -735,6 +738,22 @@ describe('post and update', () => {
         expect(error.code).toBe('invalid_request')
         expect(ctx.http.recorder.requests).toEqual([])
     })
+
+    it.each(['app', 'webhook'] as const)(
+        'reads nothing and sends nothing for an address written as a %s target, and does not quote it',
+        async (mode) => {
+            const { ctx, notifier } = await setup()
+            const address = 'chat.googleapis.com/v1/spaces/AAAA/messages?key=k-31&token=t-31'
+
+            const error = (await notifier
+                .post({ mode, address }, notifier.render(readyCard(), { mode }))
+                .catch((caught) => caught)) as ConnectorError
+
+            expect(error).toMatchObject({ code: 'invalid_request', options: { sentToProvider: 'no' } })
+            expect(error.message + error.options.hint).not.toMatch(/k-31|t-31/)
+            expect(ctx.http.recorder.requests).toEqual([])
+        }
+    )
 
     it('explains a service account key Google refuses', async () => {
         const { chat, notifier } = await setup()

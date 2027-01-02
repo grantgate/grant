@@ -8,6 +8,7 @@ import {
     type ConnectorContext,
     checkFailure,
     type HealthCheck,
+    holdsAddress,
     said,
     type Words
 } from '@grantgate/connector-sdk'
@@ -32,8 +33,12 @@ export interface Target extends ChannelTarget {
     usedBy: string[]
 }
 
-/** The id the notifier's health gives the check of a target. */
-const checkOf = ({ mode, address }: ChannelTarget) => `${mode === 'webhook' ? 'webhook' : 'space'}:${address}`
+/**
+ * The id the notifier's health gives the check of a target. Targets that hold an address share one, which
+ * quotes none of them.
+ */
+export const checkOf = ({ mode, address }: ChannelTarget) =>
+    `${mode === 'webhook' ? 'webhook' : 'space'}:${holdsAddress(address) ? '(address)' : address}`
 
 /** A sentence said before what a failure says of itself: each named where it can be. */
 export function led(

@@ -17,6 +17,7 @@ import {
     ConnectorError,
     checkFailure,
     type HealthCheck,
+    holdsAddress,
     type InteractionContext,
     type InteractionReply,
     type MessageRef,
@@ -29,7 +30,7 @@ import {
 } from '@grantgate/connector-sdk'
 import { CHAT_API, ChatClient, jsonObject, MESSAGE, SPACE } from './client.ts'
 import type { GoogleChatConfig } from './config.ts'
-import { led } from './health.ts'
+import { checkOf, led } from './health.ts'
 
 const invalid = (message: string, hint: string) =>
     new ConnectorError('invalid_request', message, { retryable: false, sentToProvider: 'no', hint })
@@ -131,6 +132,8 @@ export function googleChatNotifier(
                 {
                     retryable: false,
                     sentToProvider: 'yes',
+                    // With a 2xx, this says the message was taken: it is posted, and only its name is lost.
+                    providerStatus: response.status,
                     hint: 'The card was posted but cannot be updated in place; check for a proxy between Grant and chat.googleapis.com that changes responses.'
                 }
             )
@@ -151,6 +154,14 @@ export function googleChatNotifier(
             ...(options.threadKey && { thread: { threadKey: options.threadKey } })
         }
         const reply = options.threadKey ? 'messageReplyOption=REPLY_MESSAGE_FALLBACK_TO_NEW_THREAD' : ''
+
+        // Quoted nowhere: not even as the name of a secret the connection lacks.
+        if (holdsAddress(target.address)) {
+            throw invalid(
+                'The channel has an address written as its target, so nothing was sent.',
+                'Replace it with the name of the secret that holds the webhook URL, or with the space.'
+            )
+        }
 
         if (target.mode === 'webhook') {
             const url = (await ctx.secrets.get(target.address)).trim()
@@ -350,6 +361,17 @@ export function googleChatNotifier(
             const late = () => ctx.signal.aborted || ctx.clock.now().getTime() - started >= START_WITHIN_MS
 
             const checkTarget = async (target: ChannelTarget): Promise<HealthCheck> => {
+                if (holdsAddress(target.address)) {
+                    return {
+                        id: checkOf(target),
+                        status: 'fail',
+                        ...said('google_chat.check.address_target', {
+                            message:
+                                'An address is written as the target of a channel, so it gets no cards. Replace it with the name of the secret that holds the webhook URL, or with the space. The address is written in the configuration, so replace that webhook in the chat too.'
+                        })
+                    }
+                }
+
                 if (target.mode === 'webhook') {
                     const id = `webhook:${target.address}`
 
