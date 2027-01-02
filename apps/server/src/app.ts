@@ -21,6 +21,7 @@ import { referenceRoutes } from './api-reference.ts'
 import * as api from './app.docs.ts'
 import { appErrorHandler, consoleLog, type ErrorLog } from './app-error.ts'
 import { type AuditRouteOptions, auditRoutes } from './audit-routes.ts'
+import { type ChannelTestOptions, channelTestRoutes } from './channel-test.ts'
 import { checkLimit } from './check-limit.ts'
 import { type Caller, type ClientIp, callerOf } from './client-ip.ts'
 import { connectionLists } from './connection-lookups.ts'
@@ -130,6 +131,7 @@ export interface AppOptions {
         /** What each rule of a draft says of the latest releases. */
         ruleTest?: Omit<RuleTestOptions, 'auth'>
         routeTest?: Omit<RouteTestOptions, 'auth'>
+        channelTest?: Omit<ChannelTestOptions, 'auth' | 'baseUrl' | 'clientIp'>
         /** The front page of an organization. */
         overview?: Omit<OverviewOptions, 'auth'>
         /** What a project still needs before its buttons work. */
@@ -475,6 +477,12 @@ export function createApp(options: AppOptions): Hono {
 
         if (identity.routeTest) {
             app.route('/api/v1/projects', routeTestRoutes({ auth: identity.auth, ...identity.routeTest }))
+        }
+        if (identity.channelTest) {
+            app.route(
+                '/api/v1/projects',
+                channelTestRoutes({ auth: identity.auth, baseUrl, clientIp, ...identity.channelTest })
+            )
         }
 
         if (identity.setupChecklist) {

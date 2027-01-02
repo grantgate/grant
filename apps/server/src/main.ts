@@ -172,6 +172,10 @@ const runtime: ConnectorRuntimeOptions = {
     kv: memoryKv(clock)
 }
 const ids = uuidv7Generator(clock)
+const notifierFor = cardNotifiers(runtime, MODULES)
+// A channel that asks to slow down is left alone by the cards of releases, of runs and of tests alike, in
+// each process.
+const pace = channelPace()
 const audit = createAuditRecorder({ audit: store, clock, ids, log })
 const linkTokens = createLinkTokens({ masterKeys: config.GRANT_MASTER_KEY, clock, ids })
 // Sends queued runs, follows them and takes their callbacks, each in the processes of its role (D-09.1).
@@ -324,6 +328,7 @@ async function webApp() {
             releaseActions: { store, clock, log },
             ruleTest: { store, roles: store, clock },
             routeTest: { store, roles: store, clock },
+            channelTest: { store, roles: store, clock, ids, notifierFor, pace, log, onEvent: also },
             setupChecklist: { store, roles: store, clock, log: connectorLog },
             links: { store, tokens: linkTokens },
             legacyRelease: {
@@ -412,9 +417,6 @@ const background = config.GRANT_ROLE === 'web' ? undefined : startBackground()
 
 function startBackground() {
     const jobLog = log.child({ component: 'jobs' })
-    const notifierFor = cardNotifiers(runtime, MODULES)
-    // A channel that asks to slow down is left alone by the cards of releases and of runs alike.
-    const pace = channelPace()
     const runner = createJobRunner({
         store,
         handlers: jobHandlers({

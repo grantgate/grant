@@ -1389,6 +1389,7 @@ export const SAYINGS = {
     'auth.forbidden.configure_tags': { fields: titled, params: { project: 'string' } },
     'auth.forbidden.configure_routes': { fields: titled, params: { project: 'string' } },
     'auth.forbidden.configure_rules': { fields: titled, params: { project: 'string' } },
+    'auth.forbidden.configure_channels': { fields: titled, params: { project: 'string' } },
     'config.no_draft.tried': { fields: titled, params: { project: 'string' } },
     'project.not_published.tried': { fields: titled, params: { project: 'string' } },
     'validation.failed.email': { fields: titled, params: {} },
