@@ -56,11 +56,18 @@ export function unreachable(
 
     switch (reached.why) {
         case 'url':
-            return said('channel_test.url', {
-                params: { channel: id },
-                title,
-                detail: `Channel ${id} has a URL written as its target, so nothing is sent to it. Replace it with the name of the secret that holds the webhook URL, or with the space. The URL is written in the configuration, so replace that webhook in the chat too.`
-            })
+            // Only a channel of Google Chat is told of a space.
+            return kind === 'google_chat'
+                ? said('channel_test.url', {
+                      params: { channel: id },
+                      title,
+                      detail: `Channel ${id} has a URL written as its target, so nothing is sent to it. Replace it with the name of the secret that holds the webhook URL, or with the space. The URL is written in the configuration, so replace that webhook in the chat too.`
+                  })
+                : said('channel_test.url_other', {
+                      params: { channel: id },
+                      title,
+                      detail: `Channel ${id} has a URL written as its target, so nothing is sent to it. Replace it with where the channel posts, without a URL: through a webhook, the name of the secret that holds it. The URL is written in the configuration, so replace that webhook in the chat too.`
+                  })
         case 'secret':
             return said('channel_test.secret', {
                 params: { channel: id },

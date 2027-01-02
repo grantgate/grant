@@ -3931,8 +3931,14 @@
         "space": {
             "message": "ปลายทางของ Channel แบบแอป Google Chat คือชื่อ space เช่น spaces/AAAA คัดลอกได้จากที่อยู่ของ space"
         },
+        "url_webhook": {
+            "message": "ปลายทางมี URL เขียนไว้ ซึ่งอาจใช้โพสต์เข้าแชตได้เลย ให้เขียนชื่อ Secret ที่เก็บที่อยู่ webhook แทน ถ้า URL นั้นเคยถูกบันทึกหรือส่งต่อแล้ว ให้เปลี่ยน webhook นั้นในแชตด้วย"
+        },
+        "url_other": {
+            "message": "ปลายทางมี URL หรือบางส่วนของ URL เขียนไว้ ซึ่งอาจมี key อยู่ ให้เขียนปลายทางของ Channel โดยไม่มีส่วนนั้น ถ้าเป็นส่วนของ URL ของ webhook ที่เคยถูกบันทึกหรือส่งต่อแล้ว ให้เปลี่ยน webhook นั้นในแชตด้วย"
+        },
         "text": {
-            "message": "ปลายทางต้องเป็นข้อความ ให้เขียนชื่อ Secret ที่เก็บที่อยู่ webhook เช่น RELEASE_HOOK_URL หรือชื่อ space เช่น spaces/AAAA"
+            "message": "ปลายทางต้องเป็นข้อความ ให้เขียนปลายทางของ Channel เป็นข้อความ ถ้าเป็น webhook ให้เขียนชื่อ Secret ที่เก็บที่อยู่ webhook"
         },
         "placeholder": {
             "message": "Placeholder `{name}` ใช้เติมปลายทางของ Channel แต่ค่าเริ่มต้น ตัวอย่าง หรือตัวเลือกของมันมี URL เขียนไว้ ให้เอา URL ออก และถ้าไฟล์นี้เคยถูกส่งต่อ ให้เปลี่ยน webhook นั้นในแชตด้วย"
@@ -5374,6 +5380,10 @@
         "space": {
             "title": "Channel นี้ยังรับการ์ดไม่ได้",
             "detail": "ปลายทางของ Channel {channel} ไม่ใช่ชื่อ space ของ Google Chat ให้เขียนชื่อแบบ spaces/AAAA"
+        },
+        "url_other": {
+            "title": "Channel นี้ยังรับการ์ดไม่ได้",
+            "detail": "Channel {channel} เขียน URL ไว้เป็นปลายทาง จึงไม่ส่งอะไรไปที่ Channel นี้ เปลี่ยนเป็นปลายทางที่ไม่มี URL ถ้าเป็น webhook ให้ใช้ชื่อ Secret ที่เก็บที่อยู่ webhook และ URL นั้นถูกเขียนไว้ในการตั้งค่าแล้ว ให้เปลี่ยน webhook นั้นในแชตด้วย"
         },
         "url": {
             "title": "Channel นี้ยังรับการ์ดไม่ได้",

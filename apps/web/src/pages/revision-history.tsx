@@ -9,6 +9,7 @@ import { HelpButton } from '../help-button.tsx'
 import { type PinnedOrganization, useAskAgainWhenRefused } from '../org-gate.tsx'
 import { useProjectPermissions } from '../project-access.ts'
 import { ErrorNote } from '../ui.tsx'
+import { Printed } from './printed.tsx'
 import { timeText } from './shown.ts'
 
 const revisionHistoryKey = (viewer: string, org: string, project: string) =>
@@ -165,7 +166,7 @@ export function RevisionHistory({
                             )}
                             {/* Kept on screen while it is asked for again; hidden as soon as that is refused. */}
                             {document.data && !document.error && !document.isPending && (
-                                <pre className="code">{JSON.stringify(document.data.document, null, 2)}</pre>
+                                <Printed document={document.data.document} />
                             )}
                         </section>
                     )}

@@ -47,6 +47,20 @@ describe('the names facts use', () => {
         })
     })
 
+    it('names a channel by its id where its target may be a credential', () => {
+        const channels = [
+            { id: 'url', kind: 'google_chat', target: 'https://hooks.example.test/T0/SECRETKEY' },
+            { id: 'token', kind: 'google_chat', mode: 'webhook', target: 'AbC-SECRETKEY' },
+            { id: 'room', kind: 'google_chat', target: 'spaces/AAAA' }
+        ]
+
+        expect(setupNamesOf({ channels }).channels).toEqual({
+            url: 'url',
+            token: 'token',
+            room: 'spaces/AAAA'
+        })
+    })
+
     it('falls back to the id, and reads nothing from what is not a document', () => {
         expect(
             setupNamesOf({

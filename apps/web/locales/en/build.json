@@ -1797,7 +1797,14 @@
             "secret": "The webhook URL in the secret {name}",
             "noButtons": "A webhook takes no presses: its cards have no buttons that act",
             "aUrl": "A URL",
-            "url": "This is a URL, and a webhook’s URL holds its own key. Write a name here, such as RELEASE_HOOK_URL, and keep the URL under it: on the Secrets page, or in the connection’s secrets."
+            "url": "This is a URL, and a webhook’s URL holds its own key. Write a name here, such as RELEASE_HOOK_URL, and keep the URL under it: on the Secrets page, or in the connection’s secrets.",
+            "urlSpace": "This is a URL, which may hold a key. Write the space’s name here, such as spaces/AAAA.",
+            "unshown": "Not shown",
+            "storedSecret": "What is written is not a secret’s name, so no card is sent. Write a name here, such as RELEASE_HOOK_URL, and keep the webhook URL under it.",
+            "storedSpace": "What is written is not a space’s name, so no card is sent. Write one such as spaces/AAAA.",
+            "storedText": "What is written is not text, so no card is sent. Write where the channel posts, as text.",
+            "replace": "If it was part of a webhook URL and has been saved or shared, replace that webhook in the chat.",
+            "urlOther": "This holds a URL or a part of one, such as ?, & or =, which may carry a key. Write where the channel posts without it."
         },
         "reach": {
             "unsent": "Grant cannot post to {kind} yet, so nothing reaches this channel.",

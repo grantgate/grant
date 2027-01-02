@@ -25,6 +25,17 @@ describe('why a channel cannot get a test card', () => {
         expect(untold(text)).toEqual([])
     })
 
+    it.each(['slack', 'teams', 'discord', 'email', 'webhook'] as const)(
+        'tells a %s channel with a URL of no space',
+        (kind) => {
+            const text = unreachable({ ...channel, kind }, { ok: false, why: 'url' })
+
+            expect(text.words.id).toBe('channel_test.url_other')
+            expect(text.detail).not.toContain('space')
+            expect(untold(text)).toEqual([])
+        }
+    )
+
     it('quotes no URL written as the target', () => {
         const url = 'https://chat.googleapis.com/v1/spaces/A/messages?key=k-31&token=t-31'
         const text = unreachable({ ...channel, target: url }, { ok: false, why: 'url' })

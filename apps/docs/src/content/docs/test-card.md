@@ -21,7 +21,8 @@ to Grant. It has no buttons.
 
 - The channel's connection is missing, turned off, not allowed for the project, or of another chat: the row says
   which.
-- A webhook channel’s target is not the name of a secret. Change the channel so that it names one.
+- A webhook channel’s target is not the name of a secret, or a Chat app channel’s is not a space name. Change
+  the channel. Where the target holds a URL, replace that webhook in the chat as well.
 - A webhook channel has no address under the name it gives. A project admin, or an owner or admin of the
   organization, sets it on the project's **Secrets** page.
 - The project has a protected environment and the channel does not post where the published configuration has it

@@ -2,8 +2,15 @@
 // What became of the draft a write was made against, as the pages that write it say it: the configuration page,
 // which adds what to do there, and the builder, whose bar shows the draft as it is now.
 
-import { ApiError } from './api.ts'
+import { ApiError, type ConfigIssue } from './api.ts'
 import type { SettingsErrorWord } from './error-words.ts'
+
+/** What a save was refused for in the targets it wrote, each at its place; empty for any other error. */
+export function refusedTargets(error: unknown): ConfigIssue[] {
+    const refused = error instanceof ApiError && error.code === 'config.target_refused'
+
+    return refused && Array.isArray(error.body.errors) ? (error.body.errors as ConfigIssue[]) : []
+}
 
 /** The sentence of a refusal about the draft, by its code; undefined for a refusal about something else. */
 export function draftSentence({ code, body }: ApiError): SettingsErrorWord | undefined {
@@ -24,6 +31,8 @@ export function draftSentence({ code, body }: ApiError): SettingsErrorWord | und
         // Of a write: only one that opens a draft names what was published, so it is a draft not started.
         case 'config.rebase_required':
             return 'config.error.rebaseStarting'
+        case 'config.target_refused':
+            return 'config.error.targetRefused'
         default:
             return undefined
     }

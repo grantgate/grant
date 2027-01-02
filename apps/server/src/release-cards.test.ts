@@ -554,6 +554,20 @@ describe('release cards', () => {
         expect(JSON.stringify([row, entries])).not.toContain('t-31')
     })
 
+    it('tells a channel of another chat with a URL of no space', async () => {
+        await publish((document) => {
+            Object.assign(document.channels[0], {
+                kind: 'slack',
+                target: 'https://hooks.example.test/T0/k-31'
+            })
+        })
+
+        const { row } = await runLogged(await announce())
+
+        expect(row.lastError?.message).toContain('Replace it with where the channel posts, without a URL.')
+        expect(row.lastError?.message).not.toContain('space')
+    })
+
     it('still sends a published project’s cards where another channel holds a URL', async () => {
         await publish((document) => {
             document.channels.push({

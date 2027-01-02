@@ -20,6 +20,8 @@ export interface State {
     hook?: 'unkept' | 'builder' | 'unkept_builder'
     /** Of a channel's test card: what is answered, or a channel that has moved since it was published. */
     test?: 'sent' | 'failed' | 'unknown' | 'held' | 'moved'
+    /** Channels whose targets are not what they take, as they stand or with the next save refused. */
+    targets?: 'stored' | 'refused'
 }
 
 /** A problem in place of an answer, as the server refuses one. */

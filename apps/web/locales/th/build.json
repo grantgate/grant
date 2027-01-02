@@ -1797,7 +1797,14 @@
             "secret": "ที่อยู่ webhook ใน secret {name}",
             "noButtons": "webhook รับการกดปุ่มไม่ได้ การ์ดจึงไม่มีปุ่มที่สั่งงาน",
             "aUrl": "URL",
-            "url": "นี่คือ URL และที่อยู่ webhook มี key อยู่ในตัว ให้ใส่ชื่อ เช่น RELEASE_HOOK_URL ที่นี่ แล้วเก็บที่อยู่ webhook ด้วยชื่อนั้น ในหน้า Secret หรือใน secret ของ Connection"
+            "url": "นี่คือ URL และที่อยู่ webhook มี key อยู่ในตัว ให้ใส่ชื่อ เช่น RELEASE_HOOK_URL ที่นี่ แล้วเก็บที่อยู่ webhook ด้วยชื่อนั้น ในหน้า Secret หรือใน secret ของ Connection",
+            "urlSpace": "นี่คือ URL ซึ่งอาจมี key อยู่ ให้ใส่ชื่อ space ที่นี่ เช่น spaces/AAAA",
+            "unshown": "ไม่แสดง",
+            "storedSecret": "ค่าที่เขียนไว้ไม่ใช่ชื่อ Secret จึงไม่มีการ์ดส่งไป ให้ใส่ชื่อที่นี่ เช่น RELEASE_HOOK_URL แล้วเก็บที่อยู่ webhook ด้วยชื่อนั้น",
+            "storedSpace": "ค่าที่เขียนไว้ไม่ใช่ชื่อ space จึงไม่มีการ์ดส่งไป ให้ใส่ชื่อแบบ spaces/AAAA",
+            "storedText": "ค่าที่เขียนไว้ไม่ใช่ข้อความ จึงไม่มีการ์ดส่งไป ให้ใส่ปลายทางของ Channel เป็นข้อความ",
+            "replace": "ถ้าค่านั้นเป็นส่วนหนึ่งของ URL ของ webhook และเคยบันทึกหรือส่งต่อแล้ว ให้เปลี่ยน webhook นั้นในแชตด้วย",
+            "urlOther": "ค่านี้มี URL หรือบางส่วนของ URL เช่น ? & หรือ = ซึ่งอาจมี key อยู่ ให้ใส่ปลายทางของ Channel โดยไม่มีส่วนนั้น"
         },
         "reach": {
             "unsent": "Grant ยังโพสต์ไปที่ {kind} ไม่ได้ จึงไม่มีอะไรไปถึง Channel นี้",

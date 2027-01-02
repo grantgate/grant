@@ -11,6 +11,7 @@ import {
     draftState,
     guardrailValues,
     history,
+    oneRevision,
     publishedConfig
 } from '../../server/src/project-config.docs.ts'
 import { secrets as projectSecrets } from '../../server/src/project-secrets.docs.ts'
@@ -130,7 +131,22 @@ const bare = {
     ]
 }
 
-const document = (state: State) => (state.empty ? bare : config)
+/** A token alone and a URL, each written where it does not belong. */
+const misplaced = {
+    ...config,
+    channels: [
+        { ...config.channels[0], target: 'AbC-dEf_123' },
+        {
+            id: 'room',
+            name: 'Release room',
+            kind: 'google_chat',
+            connection: CHAT,
+            target: 'https://chat.googleapis.com/v1/spaces/A/messages?key=k&token=t'
+        }
+    ]
+}
+
+const document = (state: State) => (state.targets ? misplaced : state.empty ? bare : config)
 const summary = { added: 1, removed: 0, changed: 2, touchesProtected: false }
 
 export const release = {
@@ -185,6 +201,23 @@ const draft = (state: State) => ({
             ? { ...config, channels: config.channels.map((each) => ({ ...each, target: 'NEW_HOOK' })) }
             : document(state)
 })
+
+/** A save refused for a target, as the server refuses one. */
+const targetRefused = () =>
+    refused(422, 'config.target_refused', {
+        detail: 'Nothing was saved.',
+        errors: [
+            {
+                code: 'CFG-611',
+                severity: 'error',
+                path: 'channels[team].target',
+                pointer: ['channels', 0, 'target'],
+                ...said('CFG-611.secret', {
+                    message: 'The target of a webhook channel is the name of a secret.'
+                })
+            }
+        ]
+    })
 
 /** What became of a test card, as the server says it. */
 const tried = (state: State) => {
@@ -247,7 +280,13 @@ export const builderArea: Area = {
             (state) => (state.readOnly ? refused(404, 'config.no_draft') : draft(state)),
             '"r-1.2"'
         ),
-        endpoint('PUT', 'projects/shop/config/draft', draftState, draft, '"r-1.2"'),
+        endpoint(
+            'PUT',
+            'projects/shop/config/draft',
+            draftState,
+            (state) => (state.targets === 'refused' ? targetRefused() : draft(state)),
+            '"r-1.2"'
+        ),
         endpoint('POST', 'projects/shop/config/draft/validate', checked, () => ({
             valid: true as const,
             errors: [],
@@ -266,6 +305,13 @@ export const builderArea: Area = {
         endpoint('GET', 'projects/shop/config/revisions', history, () => ({
             items: [{ revisionId: 'r-0', number: 1, status: 'published' as const, publishedAt: AT }],
             nextCursor: null
+        })),
+        endpoint('GET', 'projects/shop/config/revisions/r-0', oneRevision, (state) => ({
+            revisionId: 'r-0',
+            number: 1,
+            status: 'published' as const,
+            publishedAt: AT,
+            document: document(state)
         })),
         endpoint('GET', 'projects/shop/config/guardrails', guardrailValues, () => ({
             minApprovalsOnProtected: 1,
@@ -607,6 +653,53 @@ export const builderArea: Area = {
             path: '/projects/shop/configure/channels',
             state: { test: 'moved' },
             ready: '.channels__test p.soft'
+        },
+        {
+            name: 'channels targets not shown',
+            path: '/projects/shop/configure/channels',
+            state: { targets: 'stored' },
+            ready: has('Release room')
+        },
+        {
+            name: 'channels save refused',
+            path: '/projects/shop/configure/channels',
+            state: { targets: 'refused' },
+            ready: has('Release room'),
+            act: async (page) => {
+                await opens('main tbody button.edits')(page)
+                await page.locator('dialog[open] input').first().fill('Releases')
+                await press('dialog[open] button[type="submit"]')(page)
+            },
+            after: 'main .issues',
+            expectsError: true,
+            only: 'wide'
+        },
+        {
+            name: 'config save refused',
+            path: '/projects/shop',
+            state: { targets: 'refused' },
+            ready: 'main textarea.input--code',
+            act: async (page) => {
+                const written = { schemaVersion: 1, channels: [{ id: 'team', target: 'AbC-dEf_123' }] }
+                await page
+                    .locator('main textarea.input--code')
+                    .first()
+                    .fill(JSON.stringify(written, null, 4))
+                await press('main .actions .btn--main')(page)
+            },
+            after: 'main .issues',
+            expectsError: true
+        },
+        {
+            name: 'history targets not shown',
+            path: '/projects/shop',
+            state: { targets: 'stored' },
+            ready: 'main textarea.input--code',
+            act: async (page) => {
+                await press('main [data-help="revision.history"] button')(page)
+                await press('main .revs button')(page)
+            },
+            after: 'main [data-help="revision.history"] pre'
         },
         { name: 'variables', path: '/projects/shop/configure/variables', ready: has('TEAM_HOOK') },
         {

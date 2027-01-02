@@ -2,7 +2,7 @@
 // What the builder writes of a channel (03 §10): a new one, what was changed of one, and why a target cannot
 // work. The id is made from the name once, as routes, actions and cards go by it.
 
-import { targetFault } from '@grantgate/config-model'
+import { postsToWebhook, type TargetFault, targetFault } from '@grantgate/config-model'
 import { idFor } from './action-new.ts'
 import { member } from './draft-document.ts'
 import { asWritten, type Item, textOf } from './environment-facts.ts'
@@ -38,6 +38,29 @@ export function targetProblem({ kind, mode, target }: Held): TargetProblem | und
     const written = target.trim()
 
     return written ? targetFault({ kind, mode, target: written }) : 'give'
+}
+
+/**
+ * Why a written target is not to be shown: it is not what its channel takes, so it may be a URL, a token or a
+ * key. Undefined where it may be shown, or there is none.
+ */
+export function unshownTarget(channel: unknown): TargetFault | 'text' | undefined {
+    const target = member(channel, 'target')
+    if (target !== undefined && target !== null && typeof target !== 'string') return 'text'
+
+    return targetFault(channel)
+}
+
+/** What puts such a target right, which fits how the channel posts: only a Chat app is told of a space. */
+export function mendWord(fault: TargetFault | 'text', { kind, mode }: { kind?: unknown; mode?: unknown }) {
+    if (fault === 'url') {
+        if (postsToWebhook({ kind: textOf(kind), mode: textOf(mode) })) return 'channels.target.url'
+
+        return kind === 'google_chat' ? 'channels.target.urlSpace' : 'channels.target.urlOther'
+    }
+    if (fault === 'secret') return 'channels.target.storedSecret'
+
+    return fault === 'space' ? 'channels.target.storedSpace' : 'channels.target.storedText'
 }
 
 /**
@@ -84,4 +107,26 @@ export const defaultWritten = (id: string, published: unknown) => {
     if (id) return id
 
     return member(member(published, 'project'), 'defaultChannel') === undefined ? undefined : null
+}
+
+/**
+ * A configuration as it is printed to be read: each channel's target that may be a credential is left out,
+ * `word` in its place. Only for what is shown, never for what goes back into a draft.
+ */
+export function printable(document: unknown, word: string) {
+    const channels = member(document, 'channels')
+    let left = false
+    const without = (channel: unknown) => {
+        if (!unshownTarget(channel)) return channel
+        left = true
+
+        return { ...(channel as object), target: word }
+    }
+    const next = Array.isArray(channels)
+        ? channels.map(without)
+        : channels && typeof channels === 'object'
+          ? Object.fromEntries(Object.entries(channels).map(([key, channel]) => [key, without(channel)]))
+          : channels
+
+    return { shown: left ? { ...(document as object), channels: next } : document, left }
 }

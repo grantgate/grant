@@ -8,7 +8,7 @@ import { useQuery } from '@tanstack/react-query'
 import { type ReactNode, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { joinNames } from '../builder-words.ts'
-import { changed, defaultWritten, type Held, newChannel } from '../channel-edits.ts'
+import { changed, defaultWritten, type Held, mendWord, newChannel, unshownTarget } from '../channel-edits.ts'
 import {
     byWebhook,
     CUT_OFF,
@@ -368,7 +368,9 @@ function Row({
     const locale = channel.locale ?? 'en'
     const zone = textOf(channel.timezone) || textOf(member(member(draft, 'project'), 'timezone')) || 'UTC'
     const language = locale === 'en' || locale === 'th' ? t(`channels.language.${locale}`) : asWritten(locale)
-    const target = asWritten(channel.target)
+    // `null` is no target yet.
+    const target = asWritten(channel.target ?? undefined)
+    const fault = unshownTarget(channel)
 
     return (
         <tr>
@@ -382,14 +384,16 @@ function Row({
             </th>
             <td data-label={t('channels.column.target')}>
                 <span className="ledger__free">
-                    {!target ? (
-                        t('channels.target.none')
-                    ) : target.includes('://') ? (
-                        // A URL may hold its own key: what it says is not shown.
+                    {fault ? (
+                        // It may be a credential: what it says is not shown.
                         <>
-                            {t('channels.target.aUrl')}
-                            <span className="ledger__under">{t('channels.target.url')}</span>
+                            {t(fault === 'url' ? 'channels.target.aUrl' : 'channels.target.unshown')}
+                            <span className="ledger__under">
+                                {t(mendWord(fault, channel))} {t('channels.target.replace')}
+                            </span>
                         </>
+                    ) : !target ? (
+                        t('channels.target.none')
                     ) : byWebhook(channel) ? (
                         <>
                             {t('channels.target.secret', { name: target })}

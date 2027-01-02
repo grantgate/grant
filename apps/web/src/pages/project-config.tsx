@@ -27,9 +27,10 @@ import {
     type Me,
     retryUnlessRefused
 } from '../api.ts'
+import { printable } from '../channel-edits.ts'
 import { requireFiniteConfigNumbers, requireStorableText } from '../config-json.ts'
 import { type Loaded, startingDocument, useProjectDraft } from '../draft-data.ts'
-import { draftSentence, saidOfDraft } from '../draft-refusal.ts'
+import { draftSentence, refusedTargets, saidOfDraft } from '../draft-refusal.ts'
 import { termsHint, termsWord } from '../error-text.ts'
 import type { ErrorTerms, SettingsErrorWord } from '../error-words.ts'
 import { HelpButton } from '../help-button.tsx'
@@ -39,6 +40,7 @@ import { OrgGate, type PinnedOrganization, useAskAgainWhenRefused } from '../org
 import { AccessNote } from '../project-access-note.tsx'
 import { shownWords } from '../server-words.ts'
 import { type Confirmation, ErrorNote, Issues } from '../ui.tsx'
+import { Printed } from './printed.tsx'
 import { ArchiveProject } from './project-archive.tsx'
 import { ProjectNotes } from './releases.tsx'
 import { RevisionHistory } from './revision-history.tsx'
@@ -158,6 +160,8 @@ function forPeople(caught: unknown, standing: Standing, dirty: boolean): unknown
                 : say(became, dirty ? 'config.error.reloadDirty' : 'config.error.reload')
         case 'config.pending_approval':
             return say(became, 'config.error.pendingHint')
+        case 'config.target_refused':
+            return say(became)
         case 'config.unacknowledged_warnings':
             return say('config.error.warnings', 'config.error.warningsHint')
         case 'config.unconfirmed_values':
@@ -746,7 +750,7 @@ function ConfigEditor({
                 <>
                     {/* A role that could not be read says nothing of what it allows. */}
                     {access.state === 'known' && <p className="text-sm">{t('config.cannotChange')}</p>}
-                    {published.data && <pre className="code">{pretty(published.data.document)}</pre>}
+                    {published.data && <Printed document={published.data.document} />}
                     {/* The role changed while editing: what was written stays to copy. */}
                     {dirty && (
                         <textarea
@@ -977,6 +981,7 @@ function ConfigEditor({
                     <Issues title={t('config.warnings')} tone="care" issues={ofImport.warnings} />
                 </div>
             )}
+            <Issues title={t('config.errors')} issues={refusedTargets(error)} />
             <ConfigErrorNote
                 error={error}
                 confirm={
@@ -1245,6 +1250,7 @@ function Pending(props: {
     const { t } = useTranslation('settings')
     const { loaded, me, busy, behind } = props
     const { draft } = loaded
+    const waiting = printable(draft.document, t('config.targetNotShown'))
     const wrote = draft.editors.includes(me.user.id)
     // What the approver is asked to read: the findings for this very version.
     const check = useQuery({
@@ -1279,6 +1285,7 @@ function Pending(props: {
                     })}
                 {t('config.fullStop')}
             </p>
+            {waiting.left && <p className="help">{t('config.targetsLeftOut')}</p>}
             <div className="split split--side">
                 <section
                     className="code max-h-96"
@@ -1286,7 +1293,7 @@ function Pending(props: {
                     // biome-ignore lint/a11y/noNoninteractiveTabindex: it scrolls, so the keyboard must reach it
                     tabIndex={0}
                 >
-                    <pre>{pretty(draft.document)}</pre>
+                    <pre>{pretty(waiting.shown)}</pre>
                 </section>
                 <div>
                     {wrote ? (

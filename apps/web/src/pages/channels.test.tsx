@@ -208,22 +208,84 @@ describe('the channels of a project', () => {
         expect(cell('Releases', 'Connection')).toBe('Acme Chat')
     })
 
+    const replace =
+        ' If it was part of a webhook URL and has been saved or shared, replace that webhook in the chat.'
+    const toSpace =
+        'A URLThis is a URL, which may hold a key. Write the space’s name here, such as spaces/AAAA.'
+    const toName =
+        'A URLThis is a URL, and a webhook’s URL holds its own key. Write a name here, such as RELEASE_HOOK_URL, and keep the URL under it: on the Secrets page, or in the connection’s secrets.'
+
     it('does not show a URL that is written as a target, of any kind or way', async () => {
         const url = 'https://hooks.example.test/services/T0/SECRETKEY'
         await open(
             withChannels([
                 { id: 'a', name: 'App', kind: 'google_chat', connection: chatId, target: url },
                 { id: 'h', name: 'Hook', kind: 'webhook', target: url },
-                { id: 'o', name: 'Odd', kind: 'slack', target: { url } }
+                { id: 'e', name: 'Encoded', kind: 'slack', target: encodeURIComponent(url) }
             ])
         )
 
-        for (const name of ['App', 'Hook', 'Odd']) {
-            expect(cell(name, 'Where it posts')).toBe(
-                'A URLThis is a URL, and a webhook’s URL holds its own key. Write a name here, such as RELEASE_HOOK_URL, and keep the URL under it: on the Secrets page, or in the connection’s secrets.'
+        // Only a channel of Google Chat is told of a space.
+        const toOther =
+            'A URLThis holds a URL or a part of one, such as ?, & or =, which may carry a key. Write where the channel posts without it.'
+        expect(cell('App', 'Where it posts')).toBe(toSpace + replace)
+        expect(cell('Hook', 'Where it posts')).toBe(toName + replace)
+        expect(cell('Encoded', 'Where it posts')).toBe(toOther + replace)
+        expect(window.document.body.innerHTML).not.toContain('SECRETKEY')
+    })
+
+    it.each([
+        [
+            'a token alone for a webhook',
+            { mode: 'webhook', target: 'AbC-SECRETKEY' },
+            'What is written is not a secret’s name, so no card is sent. Write a name here, such as RELEASE_HOOK_URL, and keep the webhook URL under it.'
+        ],
+        [
+            'a token alone for the app',
+            { target: 'AbC-SECRETKEY' },
+            'What is written is not a space’s name, so no card is sent. Write one such as spaces/AAAA.'
+        ],
+        [
+            'what is not text',
+            { target: { url: 'SECRETKEY' } },
+            'What is written is not text, so no card is sent. Write where the channel posts, as text.'
+        ]
+    ])('does not show %s, and says what to write', async (_, more, says) => {
+        await open(withChannels([{ ...releases, ...more }]))
+
+        expect(cell('Releases', 'Where it posts')).toBe(`Not shown${says}${replace}`)
+        expect(window.document.body.innerHTML).not.toContain('SECRETKEY')
+    })
+
+    it('says in Thai that a token is not shown, and to replace the webhook', async () => {
+        await chooseLocale('th')
+        await open(withChannels([{ ...releases, mode: 'webhook', target: 'AbC-SECRETKEY' }]))
+
+        expect(main()).toContain('ไม่แสดง')
+        expect(main()).toContain('ให้เปลี่ยน webhook นั้นในแชตด้วย')
+        expect(window.document.body.innerHTML).not.toContain('SECRETKEY')
+    })
+
+    it.each(['slack', 'teams', 'discord', 'email'])(
+        'tells a %s channel of no space, whatever is wrong with its target',
+        async (kind) => {
+            await open(
+                withChannels([
+                    { id: 'a', name: 'Text', kind, target: { url: 'x' } },
+                    { id: 'b', name: 'Url', kind, target: 'a?b=c@acme.test' }
+                ])
             )
+
+            expect(main()).toContain('Write where the channel posts, as text.')
+            expect(main()).toContain('Write where the channel posts without it.')
+            expect(main()).not.toContain('spaces/')
         }
-        expect(main()).not.toContain('SECRETKEY')
+    )
+
+    it('reads a target of null as none yet', async () => {
+        await open(withChannels([{ ...releases, target: null }]))
+
+        expect(cell('Releases', 'Where it posts')).toBe('Nowhere yet')
     })
 
     it('says there is none', async () => {
@@ -251,7 +313,8 @@ describe('the channels of a project', () => {
 
         expect(row('Without a name')?.textContent).toContain('{"toString":1}')
         expect(row('Without a name')?.textContent).toContain('Cards in {"toString":1}, times in UTC')
-        expect(cell('Without a name', 'Where it posts')).toBe('{"toString":1}')
+        // A target that is no text may hold anything, so it alone is not shown.
+        expect(cell('Without a name', 'Where it posts')).toContain('Not shown')
         expect(hears('Without a name')).toEqual(['Nothing sends here'])
     })
 

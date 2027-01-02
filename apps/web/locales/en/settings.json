@@ -304,10 +304,13 @@
             "notObject": "The document must be a JSON object: {example}.",
             "pageCouldNotShow": "{notice} The page could not show the result: {detail}",
             "etagMissing": "{notice} {detail}",
-            "reloadPage": "Reload the page to see it."
+            "reloadPage": "Reload the page to see it.",
+            "targetRefused": "A channel’s target is not accepted, as listed here."
         },
         "toFixBeforePublishing": "To fix before publishing",
-        "fullStop": "."
+        "fullStop": ".",
+        "targetNotShown": "(not shown)",
+        "targetsLeftOut": "A channel’s target reads (not shown) where it is not what the channel takes, as it may be a URL, a token or a key. If it was part of a webhook URL, replace that webhook in the chat."
     },
     "checklist": {
         "loading": "Loading setup checklist…",

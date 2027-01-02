@@ -60,6 +60,16 @@ The URL is kept under that name in one of two places:
 
 A project's own URL comes first. The connection's is used only where the project keeps none.
 
+**What a target may be.** For a webhook channel the name of a secret, and for a Chat app channel a space name
+such as `spaces/AAAA`. Anything else that is newly written is refused, when a draft is saved and when a project
+is imported, and is not repeated in the answer. A URL, or a part of one, also stops a publish (`CFG-611`).
+
+A configuration from before this rule goes on working as it is read. One that holds a URL cannot be published
+again until the target is changed, and one with another wrong shape publishes with a warning (`CFG-721`), its
+channel getting no cards. The Channels page, revision history and the read-only views of the configuration do
+not show such a target, and an export leaves it out. If it was part of a webhook URL, replace that webhook in
+Google Chat: old revisions still hold it.
+
 **Who can set a project's URL.** A project admin of the project, or an owner or admin of the organization, and
 nobody else: whoever writes the URL decides where the project's release cards go. While any environment of the
 project is protected, they also confirm with a [passkey](/passkeys/). A builder writes the name in the

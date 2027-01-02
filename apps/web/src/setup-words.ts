@@ -5,6 +5,7 @@
 
 import type { TFunction, TOptions } from 'i18next'
 import type { SetupChecklistAnswer, SetupItem, SetupRefused, WorkflowProblem } from './api.ts'
+import { unshownTarget } from './channel-edits.ts'
 
 export type Translate = TFunction<'settings'>
 
@@ -122,14 +123,14 @@ export function setupNamesOf(document: unknown): SetupNames {
         document !== null && typeof document === 'object' && !Array.isArray(document)
             ? (document as Record<string, unknown>)
             : {}
-    const tableOf = (key: string, field: string) =>
+    const tableOf = (key: string, field: string, named = (_: unknown) => true) =>
         Object.fromEntries(
             listOf(root[key]).flatMap((item) => {
                 const id = item.id
                 if (typeof id !== 'string') return []
                 const name = item[field]
 
-                return [[id, typeof name === 'string' && name !== '' ? name : id]]
+                return [[id, typeof name === 'string' && name !== '' && named(item) ? name : id]]
             })
         )
 
@@ -138,7 +139,8 @@ export function setupNamesOf(document: unknown): SetupNames {
         environments: tableOf('environments', 'name'),
         releaseTypes: tableOf('releaseTypes', 'name'),
         sources: tableOf('sources', 'repo'),
-        channels: tableOf('channels', 'target')
+        // By its target, unless that may be a credential.
+        channels: tableOf('channels', 'target', (channel) => !unshownTarget(channel))
     }
 }
 
